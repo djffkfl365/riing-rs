@@ -1,0 +1,125 @@
+# 0001: Concurrent access to the hub
+
+Status: **draft**. Some items need hardware tests (see "Open questions").
+
+## Problem
+
+Several programs may talk to the same TT RGB Plus hub at the same time:
+
+- `riingd` (our daemon): fan curves, maybe lighting
+- `riingctl` (our CLI): one-shot status / commands
+- **OpenRGB**: many users already use it for lighting on the same hub
+
+The hub has one HID interface and a simple request/reply protocol. Without
+a design, replies get mixed up and two programs fight over the same LEDs or fans.
+
+## Facts this design relies on
+
+1. **hidraw fans out input reports.** Every open file handle on
+   `/dev/hidrawN` gets its own copy of every input report (reply). One
+   program cannot "steal" another's reply, but every program also sees
+   replies to requests it did not send.
+2. **Writes are atomic per report.** One `write()` of 65 bytes is one
+   64-byte output report. Two writers cannot produce a corrupted packet,
+   only interleaved packets.
+3. **No exclusive open.** hidraw has no grab (unlike evdev's `EVIOCGRAB`).
+   `flock()` works on the device node, but it is advisory: only programs
+   that ask for the lock respect it.
+4. **Replies echo the request header.** `33 51 <port>` comes back as
+   `33 51 <port> ...`, `fe 33` as `fe 33 fc`. Replies can be matched to
+   requests.
+5. **OpenRGB's behavior** (`Controllers/ThermaltakeRiingController`, checked
+   2026-11):
+   - opens the hub via hidapi (hidraw backend), keeps it open
+   - sends `fe 33` (init) at startup, `33 50` (firmware version)
+   - only sends lighting (`32 52 <port> ...`), **never fan speed**
+   - after each write, reads one reply with a 100 ms timeout and ignores
+     its content
+   - takes no lock
+
+## Design
+
+### 1. Ownership per function, not per device
+
+Each hub has two functions, and each is owned by exactly one program:
+
+| Function | Commands | Owner options |
+| --- | --- | --- |
+| `fans` | `32 51`, `33 51` | `riingd` (default), `none` |
+| `lighting` | `32 52` | `riingd`, `external` (e.g. OpenRGB), `none` |
+
+```toml
+[[hub]]
+unit = 1
+fans = "riingd"
+lighting = "external"   # OpenRGB handles LEDs, riingd never sends 32 52
+```
+
+Defaults: `fans = "riingd"`, `lighting = "none"`. Installing riing must
+not overwrite lighting the user already set up (hub profile or OpenRGB);
+riingd only drives LEDs when the config says `lighting = "riingd"`.
+
+With `lighting = "external"`, riingd only ever sends fan commands and
+init. This is the main OpenRGB-compatible setup: OpenRGB never touches
+fans, riingd never touches LEDs, so nothing fights.
+
+Reading fan RPM (`33 51`) is always allowed, even when `fans = "none"`.
+
+### 2. One writer inside riing: the daemon owns the hub
+
+- `riingd` opens each hub once and runs **one I/O task per hub**. All
+  requests go through that task's queue, so riing never has two of its
+  own requests in flight on one hub.
+- `riingd` holds `flock(LOCK_EX)` on the hidraw fd for its whole lifetime.
+- `riingd` listens on a Unix socket, `/run/riing/riingd.sock`
+  (systemd `RuntimeDirectory=riing`), group-writable by the same group
+  that the udev rule gives hidraw access to.
+
+`riingctl`:
+
+1. If the socket exists and answers → send the request to the daemon.
+2. Else try `flock(LOCK_EX | LOCK_NB)` on the hidraw node →
+   talk to the hub directly.
+3. Lock held but socket dead → clear error ("riingd is running but not
+   responding"), no silent fallback.
+
+### 3. Robust request/reply matching
+
+Because of fact 1, every reader must expect foreign replies:
+
+1. Before a request, drain everything already queued on our fd.
+2. Write the request.
+3. Read replies until one matches the request header
+   (`[cmd, sub]`, plus `port` for per-port commands), or until a timeout
+   (default 250 ms). Non-matching replies are logged at `trace` and dropped.
+4. Timeout → retry up to 2 times, then return an error for that request
+   (the daemon keeps running).
+
+### 4. Init only when needed
+
+- Do **not** send `fe 33` on every start by default.
+- First request goes out as-is. If the reply is `33 fe` ("not
+  initialized"), send `fe 33`, check for `fe 33 fc`, and retry once.
+- This avoids resetting state that OpenRGB (or the hub's saved profile)
+  has set, *if* init turns out to reset anything (see open questions).
+
+### 5. Missing or disappearing hub
+
+- No hub at startup → log a warning and wait for it via udev, do not crash
+  (upstream #49).
+- Write/read fails with `ENODEV` → drop the hub, wait for it to come back,
+  re-apply the last fan state.
+
+## Not doing (for now)
+
+- Making riingd an OpenRGB SDK client, or exposing an OpenRGB-compatible
+  server. Possible later, but ownership split already covers the common case.
+- Locking against OpenRGB. It does not take locks and we cannot change that.
+
+## Open questions (need hardware tests)
+
+1. Does `fe 33` reset fan speeds? (set speed → send init → read speed)
+2. Does `fe 33` reset lighting to off / default?
+3. Does the hub answer correctly when two handles send requests within a
+   few ms of each other (riingd + OpenRGB at the same time)?
+4. What does `33 50` (firmware version) return on our hub?
