@@ -24,4 +24,9 @@ name = "riingd"
 path = "src/bin/riingd.rs"
 
 [dependencies]
-# Added step by step as each module lands.
+# Safe syscall wrappers (poll, flock) for the hidraw backend; pure Rust, no libc C code.
+rustix = { version = "1", features = ["event", "fs"] }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

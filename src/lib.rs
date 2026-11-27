@@ -9,3 +9,8 @@
 //! Protocol and device drivers for Thermaltake TT RGB Plus hubs.
 //!
 //! Modules are added one at a time; see README for the roadmap.
+
+pub mod error;
+pub mod transport;
+
+pub use error::{Error, Result};
