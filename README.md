@@ -8,6 +8,10 @@ by Max Chesterfield. Not affiliated with or endorsed by Thermaltake.
 
 > Status: early development. Nothing works yet.
 
+> **AI disclosure:** this project is vibe coded with [Claude Code](https://claude.com/claude-code).
+> Code is written by Claude and reviewed and hardware-tested by the maintainer
+> step by step. Please report anything that looks wrong.
+
 ## Goals
 
 - Single static binary, no Python, no libusb/hidapi C dependency (talks to `/dev/hidraw*` directly)
