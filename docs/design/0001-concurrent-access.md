@@ -122,4 +122,4 @@ Because of fact 1, every reader must expect foreign replies:
 2. Does `fe 33` reset lighting to off / default?
 3. Does the hub answer correctly when two handles send requests within a
    few ms of each other (riingd + OpenRGB at the same time)?
-4. What does `33 50` (firmware version) return on our hub?
+4. ~~What does `33 50` (firmware version) return?~~ `33 50 02 00 03` on unit 1 (2026-11-27).

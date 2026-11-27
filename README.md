@@ -36,6 +36,7 @@ Verified on a G3 hub (`264a:1fa5`) with 3× Pure Plus 12 RGB:
 | --- | --- | --- |
 | Init | `fe 33` | `fe 33 fc ...` |
 | Get fan | `33 51 <port>` | `33 51 <port> ff <speed%> <rpm_lo> <rpm_hi>` |
+| Get firmware version | `33 50` | `33 50 02 00 03` on our hub (meaning of bytes not confirmed; maybe v2.0.3) |
 | Any command before init | | `33 fe ...` (not initialized) |
 
 Reports are 64 bytes; on hidraw prefix a `0x00` report ID when writing.
