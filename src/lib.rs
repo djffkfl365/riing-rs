@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// riing - Linux driver for Thermaltake TT RGB Plus fan hubs.
+//
+// A Rust rewrite of linux_thermaltake_riing
+// (https://github.com/chestm007/linux_thermaltake_riing),
+// Copyright (C) 2018 Max Chesterfield, licensed GPL-2.0-or-later.
+
+//! Protocol and device drivers for Thermaltake TT RGB Plus hubs.
+//!
+//! Modules are added one at a time; see README for the roadmap.

@@ -1,0 +1,27 @@
+[package]
+name = "riing"
+version = "0.1.0-dev"
+edition = "2024"
+rust-version = "1.85"
+description = "Linux driver, daemon and CLI for Thermaltake TT RGB Plus (Riing / Pure Plus) fan hubs"
+license = "GPL-3.0-or-later"
+readme = "README.md"
+keywords = ["thermaltake", "rgb", "fan", "linux", "hidraw"]
+categories = ["hardware-support", "command-line-utilities"]
+
+# Library: protocol + device drivers (talks to /dev/hidraw* directly, no C deps)
+[lib]
+path = "src/lib.rs"
+
+# CLI for one-shot commands (status, set speed, set lighting)
+[[bin]]
+name = "riingctl"
+path = "src/bin/riingctl.rs"
+
+# Long-running daemon (fan curves, lighting effects) driven by a TOML config
+[[bin]]
+name = "riingd"
+path = "src/bin/riingd.rs"
+
+[dependencies]
+# Added step by step as each module lands.
