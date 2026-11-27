@@ -12,6 +12,7 @@
 
 pub mod discovery;
 pub mod error;
+pub mod hidraw;
 pub mod transport;
 
 pub use error::{Error, Result};
