@@ -25,9 +25,10 @@ a design, replies get mixed up and two programs fight over the same LEDs or fans
 3. **No exclusive open.** hidraw has no grab (unlike evdev's `EVIOCGRAB`).
    `flock()` works on the device node, but it is advisory: only programs
    that ask for the lock respect it.
-4. **Replies echo the request header.** `33 51 <port>` comes back as
-   `33 51 <port> ...`, `fe 33` as `fe 33 fc`. Replies can be matched to
-   requests.
+4. **Replies echo the request header**, with one exception. `33 51 <port>`
+   comes back as `33 51 <port> ...`, `fe 33` as `fe 33 fc`, so replies can
+   be matched to requests. But *any* request sent before init is answered
+   with `33 fe` ("not initialized"), which does not echo anything.
 5. **OpenRGB's behavior** (`Controllers/ThermaltakeRiingController`, checked
    2026-11):
    - opens the hub via hidapi (hidraw backend), keeps it open
@@ -90,16 +91,26 @@ Because of fact 1, every reader must expect foreign replies:
 1. Before a request, drain everything already queued on our fd.
 2. Write the request.
 3. Read replies until one matches the request header
-   (`[cmd, sub]`, plus `port` for per-port commands), or until a timeout
-   (default 250 ms). Non-matching replies are logged at `trace` and dropped.
+   (`[cmd, sub]`, plus `port` for per-port commands) **or is `33 fe`**,
+   or until a timeout (default 250 ms). Non-matching replies are logged at
+   `trace` and dropped. Reports already queued at the deadline are still
+   checked, so a burst of OpenRGB replies cannot hide ours.
 4. Timeout → retry up to 2 times, then return an error for that request
    (the daemon keeps running).
+
+Accepting `33 fe` has a cost: if another program's request hits an
+uninitialized hub at the same moment, its `33 fe` can look like ours. The
+result is one unnecessary re-init (section 4), which is harmless.
+
+A `write()` itself can block until the USB transfer finishes; usbhid gives
+up after about 5 s. The 250 ms timeout only covers waiting for the reply.
 
 ### 4. Init only when needed
 
 - Do **not** send `fe 33` on every start by default.
 - First request goes out as-is. If the reply is `33 fe` ("not
-  initialized"), send `fe 33`, check for `fe 33 fc`, and retry once.
+  initialized"; accepted by the matching in section 3), send `fe 33`,
+  check for `fe 33 fc`, and retry the request once.
 - This avoids resetting state that OpenRGB (or the hub's saved profile)
   has set, *if* init turns out to reset anything (see open questions).
 
@@ -107,7 +118,10 @@ Because of fact 1, every reader must expect foreign replies:
 
 - No hub at startup → log a warning and wait for it via udev, do not crash
   (upstream #49).
-- Write/read fails with `ENODEV` → drop the hub, wait for it to come back,
+- Hub unplugged → the kernel keeps our fd, but `read()` fails with `EIO`,
+  `write()` with `ENODEV` and `poll()` reports `POLLERR | POLLHUP`
+  (`drivers/hid/hidraw.c`). The transport maps all of these to one
+  `Disconnected` error → drop the hub, wait for it to come back via udev,
   re-apply the last fan state.
 
 ## Not doing (for now)
