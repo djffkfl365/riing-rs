@@ -30,3 +30,5 @@ thiserror = "2"
 
 [dev-dependencies]
 tempfile = "3"
+# socketpair() stands in for a hub in the hidraw tests.
+rustix = { version = "1", features = ["net"] }
