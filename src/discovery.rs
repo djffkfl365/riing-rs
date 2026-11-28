@@ -54,6 +54,10 @@ pub fn g3_unit(vendor_id: u16, product_id: u16) -> Option<u8> {
 }
 
 /// All G3 hubs on this machine, sorted by unit.
+///
+/// Right after a hub is plugged in, sysfs can list it before udev has
+/// created (or given permissions to) its `/dev` node, so opening a returned
+/// node may still fail for a moment.
 pub fn find_hubs() -> Result<Vec<HubInfo>> {
     find_hubs_in(Path::new("/sys/class/hidraw"), Path::new("/dev"))
 }
@@ -70,8 +74,11 @@ pub fn find_hubs_in(sys_class_hidraw: &Path, dev_dir: &Path) -> Result<Vec<HubIn
 
     let mut hubs = Vec::new();
     for entry in entries {
-        let name = entry?.file_name();
         // A device can disappear between read_dir and here; just skip it.
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name();
         let Ok(uevent) = fs::read_to_string(sys_class_hidraw.join(&name).join("device/uevent"))
         else {
             continue;
@@ -87,8 +94,19 @@ pub fn find_hubs_in(sys_class_hidraw: &Path, dev_dir: &Path) -> Result<Vec<HubIn
             });
         }
     }
-    hubs.sort_by_key(|h| h.unit);
+    // Two hubs with the same DIP switch setting: order by hidraw number,
+    // numerically (hidraw2 before hidraw10).
+    hubs.sort_by_key(|h| (h.unit, hidraw_number(&h.devnode)));
     Ok(hubs)
+}
+
+fn hidraw_number(devnode: &Path) -> Option<u32> {
+    devnode
+        .file_name()?
+        .to_str()?
+        .strip_prefix("hidraw")?
+        .parse()
+        .ok()
 }
 
 #[cfg(test)]
@@ -154,6 +172,20 @@ mod tests {
                     unit: 3
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn same_unit_sorts_by_hidraw_number() {
+        let sys = tempfile::tempdir().unwrap();
+        fake_hidraw(sys.path(), "hidraw10", TT_UEVENT);
+        fake_hidraw(sys.path(), "hidraw2", TT_UEVENT);
+
+        let hubs = find_hubs_in(sys.path(), Path::new("/dev")).unwrap();
+        let nodes: Vec<_> = hubs.iter().map(|h| h.devnode.clone()).collect();
+        assert_eq!(
+            nodes,
+            [PathBuf::from("/dev/hidraw2"), "/dev/hidraw10".into()]
         );
     }
 
