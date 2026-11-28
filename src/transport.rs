@@ -41,6 +41,10 @@ pub trait Transport {
 }
 
 /// Throw away every report already queued. Returns how many were dropped.
+///
+/// Stops after [`MAX_DRAIN`] reports even if more keep coming (some other
+/// program is talking to the hub non-stop). That is harmless: [`transact`]
+/// skips foreign replies anyway, draining only saves it work.
 pub fn drain<T: Transport + ?Sized>(t: &mut T) -> Result<usize> {
     let mut dropped = 0;
     while dropped < MAX_DRAIN && t.read_report(Duration::ZERO)?.is_some() {
@@ -54,6 +58,9 @@ pub fn drain<T: Transport + ?Sized>(t: &mut T) -> Result<usize> {
 /// Replies that `accept` rejects are skipped: they belong to some other
 /// program using the same hub. Fails with [`Error::Timeout`] if no accepted
 /// reply arrives within `timeout`. Retrying is up to the caller.
+///
+/// Reports that are already queued when the deadline passes are still
+/// checked, so a burst of foreign replies cannot hide ours.
 pub fn transact<T, F>(
     t: &mut T,
     request: &Report,
@@ -67,11 +74,20 @@ where
     drain(t)?;
     t.write_report(request)?;
 
-    let deadline = Instant::now() + timeout;
+    // A deadline too far away to represent just means "wait forever".
+    let deadline = Instant::now().checked_add(timeout);
+    let mut late = 0;
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = match deadline {
+            Some(d) => d.saturating_duration_since(Instant::now()),
+            None => timeout,
+        };
         if remaining.is_zero() {
-            return Err(Error::Timeout);
+            // Past the deadline: only look at what is already queued.
+            late += 1;
+            if late > MAX_DRAIN {
+                return Err(Error::Timeout);
+            }
         }
         match t.read_report(remaining)? {
             Some(reply) if accept(&reply) => return Ok(reply),
@@ -94,6 +110,8 @@ pub(crate) mod mock {
         /// One batch per write, appended to `queued` when that write happens.
         pub on_write: VecDeque<Vec<Report>>,
         pub written: Vec<Report>,
+        /// Timeout passed to each `read_report` call. The mock never waits.
+        pub read_timeouts: Vec<Duration>,
     }
 
     impl Transport for MockTransport {
@@ -105,7 +123,8 @@ pub(crate) mod mock {
             Ok(())
         }
 
-        fn read_report(&mut self, _timeout: Duration) -> Result<Option<Report>> {
+        fn read_report(&mut self, timeout: Duration) -> Result<Option<Report>> {
+            self.read_timeouts.push(timeout);
             Ok(self.queued.pop_front())
         }
     }
@@ -206,5 +225,51 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(err, Error::Timeout));
+    }
+
+    #[test]
+    fn zero_timeout_still_checks_queued_replies() {
+        // The deadline is already over when we start reading, but our reply
+        // is queued behind a foreign one: it must still be found.
+        let mut t = MockTransport::default();
+        t.on_write.push_back(vec![
+            report(&[0x32, 0x52, 0x01]),
+            report(&[0x33, 0x51, 0x01, 0xff, 0x3c]),
+        ]);
+
+        let got = transact(
+            &mut t,
+            &report(&[0x33, 0x51, 0x01]),
+            Duration::ZERO,
+            header_is(&[0x33, 0x51, 0x01]),
+        )
+        .unwrap();
+
+        assert_eq!(got[4], 0x3c);
+        assert!(t.read_timeouts.iter().all(|d| d.is_zero()));
+    }
+
+    #[test]
+    fn huge_timeout_does_not_overflow() {
+        let mut t = MockTransport::default();
+        t.on_write
+            .push_back(vec![report(&[0x33, 0x51, 0x01, 0xff, 0x3c])]);
+
+        transact(
+            &mut t,
+            &report(&[0x33, 0x51, 0x01]),
+            Duration::MAX,
+            header_is(&[0x33, 0x51, 0x01]),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn drain_stops_at_cap() {
+        let mut t = MockTransport::default();
+        t.queued
+            .extend(std::iter::repeat_n(report(&[0x32, 0x52]), MAX_DRAIN + 10));
+        assert_eq!(drain(&mut t).unwrap(), MAX_DRAIN);
+        assert_eq!(t.queued.len(), 10);
     }
 }
