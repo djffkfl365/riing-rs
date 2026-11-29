@@ -4,5 +4,8 @@
 //! tested against `sim::FakeHub`.
 
 pub mod config;
+pub mod controller;
 pub mod curve;
+pub mod log;
 pub mod sensors;
+pub mod worker;
