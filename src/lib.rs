@@ -16,6 +16,7 @@ pub mod device;
 pub mod discovery;
 pub mod error;
 pub mod hidraw;
+pub mod ipc;
 pub mod lighting;
 pub mod protocol;
 #[cfg(test)]
