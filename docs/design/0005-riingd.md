@@ -60,8 +60,10 @@ blink | pulse | wave, `color` / `colors`, `speed`. Same vocabulary as
 `chip` or `chip:label`, matched against `/sys/class/hwmon/*/name` and
 `temp*_label` (hwmon numbers change between boots, names do not). All
 matches count and the **hottest** wins, so two `nvme` chips are both
-watched. No match at startup → config error. A read that fails later →
-`fail_speed` for that curve and a warning (once, not every tick).
+watched. No match at startup → config error. If *any* sensor of a curve
+fails to read later → `fail_speed` for that curve and a warning (once,
+not every tick). Following only the sensors that still work could mean
+following a cool disk while the CPU sensor is gone.
 
 ### Curves
 
@@ -111,6 +113,27 @@ socket thread ──── requests ─┤
   apply all wanted fan speeds and lighting again.
 - `Busy` at start (another riingctl, or a second riingd) → retry every
   5 s with a warning, do not exit.
+
+### Staying safe (from the step 6 review)
+
+- **A crashed thread stops riingd.** If the control loop or a hub worker
+  panics, the main thread notices, applies `exit_speed` on the remaining
+  hubs and exits non-zero, so systemd restarts it. Running on with frozen
+  fans is the worst outcome.
+- **A wedged hub is reopened**: 3 failed operations in a row (timeouts,
+  rejects) drop the device like a disconnect and open it again.
+- **A hub reset without unplug** (re-init seen in `Hub::init_count`) makes
+  the worker send all wanted speeds and lighting again.
+- **No backlog**: the worker handles every queued message before it talks
+  to the hub, so only the latest speed per port is sent.
+- **Shutdown** opens the hub if it is not connected right now, so
+  `exit_speed` is not skipped because a retry timer was pending.
+- `interval` is limited to 100 ms – 30 s.
+- Lighting sent through the socket is only kept and re-applied when
+  `lighting = "riingd"`; otherwise it is applied once.
+- The socket gives each client 10 s in total, handles each port once per
+  request, and only removes an existing socket file (never a regular
+  file at that path).
 
 ## Socket protocol
 

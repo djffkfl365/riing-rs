@@ -208,8 +208,7 @@ fn parse_duration(s: &str) -> Option<Duration> {
     s.strip_suffix('s')?
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(Duration::from_secs_f64)
+        .and_then(|v| Duration::try_from_secs_f64(v).ok())
 }
 
 impl Config {
@@ -219,10 +218,12 @@ impl Config {
         let interval = match raw.interval.as_deref() {
             None => Duration::from_secs(2),
             Some(s) => match parse_duration(s) {
-                Some(d) if d >= Duration::from_millis(100) => d,
+                // Fans react to temperature only once per interval, so a
+                // typo like "2000s" must not pass.
+                Some(d) if (Duration::from_millis(100)..=Duration::from_secs(30)).contains(&d) => d,
                 _ => {
                     return err(format!(
-                        "interval {s:?}: use e.g. \"2s\" or \"500ms\" (at least 100ms)"
+                        "interval {s:?}: use e.g. \"2s\" or \"500ms\" (100ms to 30s)"
                     ));
                 }
             },
@@ -460,7 +461,10 @@ points = [[35, 30], [50, 45], [65, 70], [80, 100]]
         let c = Config::from_toml("exit_speed = \"keep\"\ninterval = \"500ms\"").unwrap();
         assert_eq!(c.exit_speed, None);
         assert_eq!(c.interval, Duration::from_millis(500));
-        assert!(load_err("interval = \"50ms\"").contains("at least 100ms"));
+        assert!(load_err("interval = \"50ms\"").contains("100ms to 30s"));
+        assert!(load_err("interval = \"2000s\"").contains("100ms to 30s"));
+        assert!(load_err("interval = \"1e30s\"").contains("interval"));
+        assert!(load_err("interval = \"-1s\"").contains("interval"));
         assert!(load_err("interval = \"2\"").contains("interval"));
         assert!(load_err("exit_speed = 101").contains("exit_speed"));
     }

@@ -65,15 +65,18 @@ fn inputs(root: &Path, chip: &str, label: Option<&str>) -> Vec<PathBuf> {
     found
 }
 
-/// Hottest reading in °C among `inputs`, ignoring files that fail to read
-/// (a sensor can vanish). `None` if none could be read.
+/// Hottest reading in °C among `inputs`. `None` if *any* of them cannot
+/// be read: following only the sensors that still work could mean
+/// following a cool disk while the CPU sensor is gone, so the curve's
+/// `fail_speed` is the safe answer.
 pub fn read_max(inputs: &[PathBuf]) -> Option<f32> {
-    inputs
-        .iter()
-        .filter_map(|p| fs::read_to_string(p).ok())
-        .filter_map(|s| s.trim().parse::<i32>().ok())
-        .map(|milli| milli as f32 / 1000.0)
-        .reduce(f32::max)
+    let mut max: Option<f32> = None;
+    for p in inputs {
+        let milli: i32 = fs::read_to_string(p).ok()?.trim().parse().ok()?;
+        let t = milli as f32 / 1000.0;
+        max = Some(max.map_or(t, |m| m.max(t)));
+    }
+    max
 }
 
 #[cfg(test)]
@@ -146,11 +149,12 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_inputs_are_skipped() {
+    fn one_unreadable_input_fails_the_reading() {
         let t = fixture();
         let mut p = resolve(t.path(), "coretemp");
-        p.push(t.path().join("gone/temp1_input"));
         assert_eq!(read_max(&p), Some(31.0));
-        assert_eq!(read_max(&[t.path().join("gone")]), None);
+        p.push(t.path().join("gone/temp1_input"));
+        assert_eq!(read_max(&p), None);
+        assert_eq!(read_max(&[]), None);
     }
 }
