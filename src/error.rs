@@ -71,6 +71,11 @@ pub enum Error {
     #[error("hub stays uninitialized after init")]
     NotInitialized,
 
+    /// The caller asked for something the hub cannot do (checked before
+    /// anything is sent).
+    #[error("invalid argument: {0}")]
+    InvalidArgument(&'static str),
+
     /// The reply matched the request but its contents make no sense.
     #[error("unexpected reply to {request}: {reason}")]
     BadReply {
