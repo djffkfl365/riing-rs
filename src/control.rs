@@ -13,7 +13,7 @@ use crate::lighting::{Effect, Rgb};
 use crate::protocol::{FanStatus, FirmwareVersion, Hub, Percent, Port};
 use crate::transport::Transport;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HubStatus {
     pub unit: u8,
     pub devnode: PathBuf,

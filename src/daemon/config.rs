@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::control::{ColorList, PortList};
 use crate::device::Model;
@@ -141,12 +141,15 @@ struct RawCurve {
 /// A lighting effect as written in the config (and, later, sent over the
 /// socket): `{ effect = "full", color = "39c5bb" }`. Same words as
 /// `riingctl light`.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LightSpec {
     pub effect: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
 }
 

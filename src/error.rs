@@ -71,6 +71,10 @@ pub enum Error {
     #[error("hub stays uninitialized after init")]
     NotInitialized,
 
+    /// riingd answered with an error (see `riing::ipc`).
+    #[error("riingd: {0}")]
+    Daemon(String),
+
     /// The caller asked for something the hub cannot do (checked before
     /// anything is sent).
     #[error("{0}")]

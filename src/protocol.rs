@@ -7,6 +7,8 @@
 //! not initialized, and retries lost replies.
 
 use std::fmt;
+
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use crate::error::{Error, Header, Result};
@@ -33,8 +35,23 @@ pub const DEFAULT_RETRIES: u32 = 2;
 const MAX_REINITS: u32 = 2;
 
 /// A hub port, 1 to 5.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
 pub struct Port(u8);
+
+impl TryFrom<u8> for Port {
+    type Error = String;
+
+    fn try_from(n: u8) -> std::result::Result<Self, String> {
+        Port::new(n).ok_or_else(|| format!("port {n}: ports are 1 to 5"))
+    }
+}
+
+impl From<Port> for u8 {
+    fn from(p: Port) -> u8 {
+        p.0
+    }
+}
 
 impl Port {
     pub const ALL: [Port; 5] = [Port(1), Port(2), Port(3), Port(4), Port(5)];
@@ -55,8 +72,23 @@ impl fmt::Display for Port {
 }
 
 /// A fan speed, 0 to 100 %.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
 pub struct Percent(u8);
+
+impl TryFrom<u8> for Percent {
+    type Error = String;
+
+    fn try_from(n: u8) -> std::result::Result<Self, String> {
+        Percent::new(n).ok_or_else(|| format!("{n}%: must be 0 to 100"))
+    }
+}
+
+impl From<Percent> for u8 {
+    fn from(p: Percent) -> u8 {
+        p.0
+    }
+}
 
 impl Percent {
     pub fn new(n: u8) -> Option<Self> {
@@ -74,7 +106,7 @@ impl fmt::Display for Percent {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FanStatus {
     pub port: Port,
     /// Speed the hub was told to run at.
@@ -85,7 +117,7 @@ pub struct FanStatus {
     pub unknown: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirmwareVersion {
     pub major: u8,
     pub minor: u8,
