@@ -1,0 +1,26 @@
+# riingd config. Install as /etc/riing/riingd.toml and check with
+#   riingd --check
+# Design and all options: docs/design/0005-riingd.md
+
+interval = "2s"     # how often sensors are read
+exit_speed = 100    # % for riingd-managed fans when riingd stops ("keep" = leave)
+
+[[hub]]
+unit = 1            # DIP switch on the hub; see `riingctl status`
+fans = "riingd"     # riingd | none
+lighting = "none"   # none: leave the hub's own profile / OpenRGB alone
+                    # riingd: apply the `light` of each port below
+                    # external: another program (e.g. OpenRGB) owns lighting
+
+  [[hub.port]]
+  port = "1-3"
+  model = "pure-plus"           # see `riingctl models`
+  fan = "curve:cpu"             # "curve:<name>" | "fixed:<percent>" | "none"
+  # light = { effect = "full", color = "39c5bb" }   # needs lighting = "riingd"
+
+[curve.cpu]
+sensors = ["coretemp:Package id 0"]   # chip or chip:label from /sys/class/hwmon
+                                      # (AMD: "k10temp:Tctl")
+points = [[35, 30], [50, 40], [65, 65], [80, 100]]   # [°C, %]
+hysteresis = 3      # °C drop needed before the speed goes down
+fail_speed = 100    # % while no sensor can be read

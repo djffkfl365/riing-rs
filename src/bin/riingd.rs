@@ -1,5 +1,176 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-fn main() {
-    println!("riingd {} (skeleton)", env!("CARGO_PKG_VERSION"));
+//! riingd: fan curves and lighting for TT RGB Plus hubs
+//! (docs/design/0005).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::mpsc;
+use std::thread;
+
+use clap::Parser;
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
+
+use riing::daemon::config::{self, Config, FanMode};
+use riing::daemon::controller::Controller;
+use riing::daemon::worker::{self, HidrawConnector};
+use riing::daemon::{log, sensors, server};
+use riing::ipc;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Fan curves and lighting for Thermaltake TT RGB Plus hubs"
+)]
+struct Cli {
+    /// Config file.
+    #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH)]
+    config: PathBuf,
+
+    /// Socket for riingctl.
+    #[arg(long, value_name = "PATH", default_value = ipc::DEFAULT_SOCKET)]
+    socket: PathBuf,
+
+    /// Check the config and the sensors it uses, print what riingd would
+    /// do, and exit. Does not touch the hubs.
+    #[arg(long)]
+    check: bool,
+
+    /// hwmon directory (for testing).
+    #[arg(long, value_name = "PATH", default_value = sensors::HWMON, hide = true)]
+    hwmon: PathBuf,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("riingd: error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn load(cli: &Cli) -> Result<Controller, String> {
+    let text = fs::read_to_string(&cli.config).map_err(|e| {
+        format!(
+            "cannot read {}: {e} (example: docs/riingd.example.toml)",
+            cli.config.display()
+        )
+    })?;
+    let config = Config::from_toml(&text).map_err(|e| format!("{}: {e}", cli.config.display()))?;
+    if config.hubs.is_empty() {
+        return Err(format!("{}: no [[hub]] configured", cli.config.display()));
+    }
+    Controller::new(config, &cli.hwmon).map_err(|e| format!("{}: {e}", cli.config.display()))
+}
+
+fn run(cli: Cli) -> Result<(), String> {
+    let mut controller = load(&cli)?;
+    if cli.check {
+        print_check(&cli.config, &mut controller);
+        return Ok(());
+    }
+    let config = controller.config().clone();
+
+    // Bind first: a second riingd stops here, before touching any hub.
+    if let Some(dir) = cli.socket.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let listener = server::bind(&cli.socket)
+        .map_err(|e| format!("cannot listen on {}: {e}", cli.socket.display()))?;
+    let signals = Signals::new([SIGTERM, SIGINT]).map_err(|e| format!("signals: {e}"))?;
+
+    let mut workers = Vec::new();
+    let mut joins = Vec::new();
+    for hub in &config.hubs {
+        let (w, j) = worker::spawn(hub.clone(), HidrawConnector { unit: hub.unit });
+        workers.push(w);
+        joins.push(j);
+    }
+    server::spawn(listener, config.clone(), workers.clone());
+
+    let (stop, stopped) = mpsc::channel();
+    let control = {
+        let workers = workers.clone();
+        thread::Builder::new()
+            .name("control".into())
+            .spawn(move || controller.run(&workers, stopped))
+            .map_err(|e| format!("cannot start control thread: {e}"))?
+    };
+    log::info(format!(
+        "running: {} hub(s), socket {}",
+        workers.len(),
+        cli.socket.display()
+    ));
+
+    let mut signals = signals;
+    if let Some(sig) = signals.forever().next() {
+        log::info(format!("signal {sig}, stopping"));
+    }
+
+    drop(stop);
+    let _ = control.join();
+    if let Some(speed) = config.exit_speed {
+        log::info(format!("setting riingd-managed fans to {speed}"));
+    }
+    for w in &workers {
+        w.shutdown(config.exit_speed);
+    }
+    for j in joins {
+        let _ = j.join();
+    }
+    let _ = fs::remove_file(&cli.socket);
+    Ok(())
+}
+
+fn print_check(path: &Path, controller: &mut Controller) {
+    let config = controller.config().clone();
+    println!("{}: ok", path.display());
+    let exit = config
+        .exit_speed
+        .map_or("keep".to_string(), |s| s.to_string());
+    println!("interval {:?}, exit speed {exit}", config.interval);
+    for hub in &config.hubs {
+        println!(
+            "hub {}: fans {}, lighting {}",
+            hub.unit,
+            format!("{:?}", hub.fans).to_lowercase(),
+            format!("{:?}", hub.lighting).to_lowercase()
+        );
+        for (port, p) in &hub.ports {
+            let fan = match &p.fan {
+                FanMode::None => "-".to_string(),
+                FanMode::Fixed(s) => format!("fixed {s}"),
+                FanMode::Curve(c) => format!("curve {c}"),
+            };
+            let light = p
+                .light
+                .as_ref()
+                .map_or("-".to_string(), |e| ipc::light_spec(e).effect);
+            println!(
+                "  port {port}  {:<16} fan {fan:<12} light {light}",
+                p.model.to_string()
+            );
+        }
+    }
+    let speeds = controller.tick(sensors::read_max);
+    for (name, inputs) in controller.inputs() {
+        let temp =
+            sensors::read_max(inputs).map_or("unreadable".to_string(), |t| format!("{t:.1} °C"));
+        let speed = config
+            .hubs
+            .iter()
+            .flat_map(|h| h.ports.iter().map(move |(p, c)| (h.unit, *p, c)))
+            .find(|(_, _, c)| c.fan == FanMode::Curve(name.clone()))
+            .and_then(|(u, p, _)| speeds.iter().find(|(su, sp, _)| *su == u && *sp == p))
+            .map_or("unused".to_string(), |(_, _, s)| s.to_string());
+        println!("curve {name}: now {temp} -> {speed}");
+        for i in inputs {
+            println!("  {}", i.display());
+        }
+    }
 }
