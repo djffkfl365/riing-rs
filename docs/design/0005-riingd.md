@@ -1,6 +1,6 @@
 # 0005: riingd (step 6)
 
-Status: **draft**.
+Status: **implemented** (step 6). Hardware-tested 2026-11-29.
 
 ## Goal
 
