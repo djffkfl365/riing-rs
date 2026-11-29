@@ -82,12 +82,41 @@ fn run(cli: Cli) -> Result<(), String> {
     }
     let listener = server::bind(&cli.socket)
         .map_err(|e| format!("cannot listen on {}: {e}", cli.socket.display()))?;
-    let signals = Signals::new([SIGTERM, SIGINT]).map_err(|e| format!("signals: {e}"))?;
+    let mut signals = Signals::new([SIGTERM, SIGINT]).map_err(|e| format!("signals: {e}"))?;
+
+    // Everything that should end riingd arrives here: a signal, or a
+    // thread that died. A frozen control loop or hub worker must not go
+    // unnoticed while fans keep their last speed.
+    let (events, event) = mpsc::channel::<Event>();
+    {
+        let events = events.clone();
+        thread::Builder::new()
+            .name("signals".into())
+            .spawn(move || {
+                for sig in signals.forever() {
+                    let _ = events.send(Event::Signal(sig));
+                }
+            })
+            .map_err(|e| format!("cannot start signal thread: {e}"))?;
+    }
+    let (deaths, death) = mpsc::channel::<String>();
+    {
+        let events = events.clone();
+        thread::spawn(move || {
+            if let Ok(what) = death.recv() {
+                let _ = events.send(Event::Crash(what));
+            }
+        });
+    }
 
     let mut workers = Vec::new();
     let mut joins = Vec::new();
     for hub in &config.hubs {
-        let (w, j) = worker::spawn(hub.clone(), HidrawConnector { unit: hub.unit });
+        let (w, j) = worker::spawn(
+            hub.clone(),
+            HidrawConnector { unit: hub.unit },
+            Some(deaths.clone()),
+        );
         workers.push(w);
         joins.push(j);
     }
@@ -98,7 +127,10 @@ fn run(cli: Cli) -> Result<(), String> {
         let workers = workers.clone();
         thread::Builder::new()
             .name("control".into())
-            .spawn(move || controller.run(&workers, stopped))
+            .spawn(move || {
+                let _notice = CrashNotice(Some(events));
+                controller.run(&workers, stopped);
+            })
             .map_err(|e| format!("cannot start control thread: {e}"))?
     };
     log::info(format!(
@@ -107,10 +139,19 @@ fn run(cli: Cli) -> Result<(), String> {
         cli.socket.display()
     ));
 
-    let mut signals = signals;
-    if let Some(sig) = signals.forever().next() {
-        log::info(format!("signal {sig}, stopping"));
-    }
+    let crashed = match event.recv() {
+        Ok(Event::Signal(sig)) => {
+            log::info(format!("signal {sig}, stopping"));
+            None
+        }
+        Ok(Event::Crash(what)) => {
+            log::warn(format!(
+                "{what}; stopping so the service manager can restart riingd"
+            ));
+            Some(what)
+        }
+        Err(_) => Some("event channel closed".to_string()),
+    };
 
     drop(stop);
     let _ = control.join();
@@ -124,7 +165,28 @@ fn run(cli: Cli) -> Result<(), String> {
         let _ = j.join();
     }
     let _ = fs::remove_file(&cli.socket);
-    Ok(())
+    match crashed {
+        None => Ok(()),
+        Some(what) => Err(what),
+    }
+}
+
+enum Event {
+    Signal(i32),
+    Crash(String),
+}
+
+/// Reports a panic of the control thread to the main thread.
+struct CrashNotice(Option<mpsc::Sender<Event>>);
+
+impl Drop for CrashNotice {
+    fn drop(&mut self) {
+        if thread::panicking()
+            && let Some(tx) = self.0.take()
+        {
+            let _ = tx.send(Event::Crash("control loop crashed".into()));
+        }
+    }
 }
 
 fn print_check(path: &Path, controller: &mut Controller) {
