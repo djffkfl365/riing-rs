@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Header, Result};
 
 /// Size of every report the hub sends or receives.
 pub const REPORT_LEN: usize = 64;
@@ -86,13 +86,19 @@ where
             // Past the deadline: only look at what is already queued.
             late += 1;
             if late > MAX_DRAIN {
-                return Err(Error::Timeout);
+                return Err(Error::Timeout {
+                    request: Header::of(request),
+                });
             }
         }
         match t.read_report(remaining)? {
             Some(reply) if accept(&reply) => return Ok(reply),
             Some(_) => continue,
-            None => return Err(Error::Timeout),
+            None => {
+                return Err(Error::Timeout {
+                    request: Header::of(request),
+                });
+            }
         }
     }
 }
@@ -224,7 +230,8 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(matches!(err, Error::Timeout));
+        assert!(matches!(err, Error::Timeout { .. }));
+        assert_eq!(err.to_string(), "no reply to 33 51 01 from the hub");
     }
 
     #[test]
