@@ -1,6 +1,6 @@
 # 0002: Protocol layer (step 3)
 
-Status: **draft**.
+Status: **implemented** (step 3). Hardware-tested 2026-11-29.
 
 ## Scope
 
@@ -25,7 +25,7 @@ independent implementations agree on, plus our own hardware tests:
 | upstream `linux_thermaltake_riing` (Python, libusb) | command layout, modes, `32 51 <port> 01 <speed>` |
 | OpenRGB `ThermaltakeRiingController` (C++, hidapi) | init and firmware packets, reads one reply per write |
 | TTController (C#, Windows, `Plugin.RiingPlusController`) | **checks replies**: SET and init succeed when byte 2 is `fc`, firmware is bytes 2–4 |
-| our hardware tests (2026-11-27/28) | `33 fe` before init, fan and firmware replies |
+| our hardware tests (2026-11-27/28/29) | `33 fe` before init, fan and firmware replies, **`32 51 fc` confirmed** (set each fan to its current 60 %) |
 
 TTController indexes include the Windows report ID byte, so its
 `bytes[3]` is our `reply[2]`.
@@ -127,9 +127,9 @@ New errors: `Rejected { request, status }`, `NotInitialized`,
    create a real HID device. A uhid-backed fake hub appears as a real
    `/dev/hidrawN` with VID 264a / PID 1fa5, so discovery, hidraw, flock
    and the CLI can be tested end to end in CI. Needs root (or a CI VM).
-3. **What still needs the real hub:** that the hub really answers SET with
-   `fc` (only TTController claims it), whether init resets speeds or
-   lighting, and LED order (step 4).
+3. **What still needs the real hub:** whether init resets speeds or
+   lighting, and LED order (step 4). (The `fc` SET reply, first only
+   claimed by TTController, is now confirmed.)
 
 ## Hardware test for this step
 

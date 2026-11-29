@@ -36,7 +36,8 @@ Verified on a G3 hub (`264a:1fa5`) with 3× Pure Plus 12 RGB:
 | --- | --- | --- |
 | Init | `fe 33` | `fe 33 fc ...` |
 | Get fan | `33 51 <port>` | `33 51 <port> ff <speed%> <rpm_lo> <rpm_hi>` |
-| Get firmware version | `33 50` | `33 50 02 00 03` on our hub (meaning of bytes not confirmed; maybe v2.0.3) |
+| Get firmware version | `33 50` | `33 50 <major> <minor> <patch>` (ours: 2.0.3) |
+| Set fan speed | `32 51 <port> 01 <speed%>` | `32 51 fc ...` (no port echo) |
 | Any command before init | | `33 fe ...` (not initialized) |
 
 Reports are 64 bytes; on hidraw prefix a `0x00` report ID when writing.
@@ -44,8 +45,8 @@ Reports are 64 bytes; on hidraw prefix a `0x00` report ID when writing.
 ## Roadmap
 
 1. [x] Project skeleton
-2. [ ] `hidraw` transport + hub discovery
-3. [ ] Protocol: init, get/set fan speed
+2. [x] `hidraw` transport + hub discovery
+3. [x] Protocol: init, get/set fan speed
 4. [ ] Device models (Riing Plus, Pure Plus) + lighting
 5. [ ] `riingctl` CLI
 6. [ ] `riingd` daemon + TOML config + fan curves
