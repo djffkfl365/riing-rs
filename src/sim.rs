@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::transport::{Report, Transport, report};
 
 pub const PORTS: usize = 5;
@@ -41,6 +41,8 @@ pub struct FakeHub {
     pub set_status: u8,
     /// Last lighting packet per port (index 0 = port 1).
     pub lighting: [Option<Report>; PORTS],
+    /// Pulled out of the USB port: every call fails with `Disconnected`.
+    pub unplugged: bool,
     /// Every request received, in order.
     pub requests: Vec<Report>,
     pub(crate) queued: VecDeque<Report>,
@@ -61,6 +63,7 @@ impl Default for FakeHub {
             init_status: 0xfc,
             set_status: 0xfc,
             lighting: [None; PORTS],
+            unplugged: false,
             requests: Vec::new(),
             queued: VecDeque::new(),
         }
@@ -130,6 +133,9 @@ impl FakeHub {
 
 impl Transport for FakeHub {
     fn write_report(&mut self, report: &Report) -> Result<()> {
+        if self.unplugged {
+            return Err(Error::Disconnected("/dev/fake".into()));
+        }
         let index = self.requests.len();
         self.requests.push(*report);
         self.queued.extend(self.noise.iter().copied());
@@ -149,6 +155,35 @@ impl Transport for FakeHub {
 
     /// Never waits: what is queued is all that will ever arrive.
     fn read_report(&mut self, _timeout: Duration) -> Result<Option<Report>> {
+        if self.unplugged {
+            return Err(Error::Disconnected("/dev/fake".into()));
+        }
         Ok(self.queued.pop_front())
+    }
+}
+
+/// A [`FakeHub`] shared between a test and the code under test, so the
+/// test can unplug it or look at it while a worker thread owns the
+/// transport.
+#[derive(Clone, Default)]
+pub struct SharedHub(pub std::sync::Arc<std::sync::Mutex<FakeHub>>);
+
+impl SharedHub {
+    pub fn new(hub: FakeHub) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(hub)))
+    }
+
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, FakeHub> {
+        self.0.lock().expect("FakeHub lock poisoned")
+    }
+}
+
+impl Transport for SharedHub {
+    fn write_report(&mut self, report: &Report) -> Result<()> {
+        self.lock().write_report(report)
+    }
+
+    fn read_report(&mut self, timeout: Duration) -> Result<Option<Report>> {
+        self.lock().read_report(timeout)
     }
 }
