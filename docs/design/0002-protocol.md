@@ -48,6 +48,9 @@ Notes:
   setting fan speeds at the same time cannot tell their replies apart.
   That is acceptable: per design 0001 only riingd sets fans, and inside
   riingd one I/O task sends one request at a time.
+- A foreign reply to the *same* GET (OpenRGB also sends `33 50`) is
+  indistinguishable from ours, but it comes from the same hub and carries
+  the same data, so taking it is harmless.
 - Any other `reply[2]` on a SET or init → `Error::Rejected`.
 - Ports are 1–5. Speed is 0–100. Both are checked before anything is sent.
 
@@ -57,20 +60,36 @@ From design 0001, made concrete:
 
 ```
 send(request):
-    for attempt in 0..=2:                    # 1 try + 2 retries on timeout
-        reply = transact(request, accept = header match or 33 fe)
-        timeout   -> next attempt
-        33 fe     -> if not re-initialized yet: init(), retry this attempt
-                     else: Error::NotInitialized
+    reinits = 0
+    loop:
+        reply = with_retries(transact(request, accept = header or 33 fe))
+                                        # 1 try + 2 resends on timeout
+        timeout after all tries -> Error::Timeout { request header }
+        33 fe -> if reinits == 2: Error::NotInitialized
+                 init()                 # itself 1 try + 2 resends
+                 reinits += 1, send again
         otherwise -> return reply
-    Error::Timeout { request header }
 ```
 
 - Re-sending is safe: every command above is idempotent (GETs, init, and
   set-speed-to-N).
-- Init happens at most once per `send`, so a hub that keeps answering
+- Up to **2** re-inits per command, not 1: a `33 fe` meant for another
+  program can look like ours (0001 section 3), and one such race must not
+  turn into an error. Still bounded, so a hub that keeps answering
   `33 fe` cannot loop us forever.
+- Worst case with defaults: 15 timed-out transactions (~3.75 s at 250 ms),
+  only for a hub that is gone or broken. The daemon's per-hub I/O task is
+  blocked meanwhile; acceptable because there is nothing else useful to
+  send to that hub.
 - `Hub::new` does not send init (lazy init, design 0001 section 4).
+- `Hub::init_count()` counts successful inits, so the daemon can re-apply
+  fan speeds after a re-init if init turns out to reset them (0001 open
+  question 1).
+
+Known hole: because `32 51 fc` has no port, a SET reply that arrives very
+late (after we gave up on it and drained) can be taken as the ack of the
+next SET. The daemon reads fan status every cycle anyway, so a SET that
+was not applied shows up as a speed mismatch and is sent again.
 
 ## API sketch
 
@@ -80,6 +99,7 @@ pub struct Hub<T: Transport> { /* transport, timeout, retries */ }
 impl<T: Transport> Hub<T> {
     pub fn new(transport: T) -> Self;
     pub fn init(&mut self) -> Result<()>;
+    pub fn init_count(&self) -> u64;
     pub fn firmware_version(&mut self) -> Result<FirmwareVersion>;
     pub fn fan_status(&mut self, port: Port) -> Result<FanStatus>;
     pub fn set_fan_speed(&mut self, port: Port, percent: Percent) -> Result<()>;
@@ -94,6 +114,7 @@ pub struct FirmwareVersion { pub major: u8, pub minor: u8, pub patch: u8 }
 New errors: `Rejected { request, status }`, `NotInitialized`,
 `BadReply { request, reason }` (e.g. speed > 100 in a reply), and
 `Timeout` gains the request header so logs say *which* request timed out.
+`Error::is_transient()` separates "try again" from "reopen the device".
 
 ## Verifying without hardware
 
