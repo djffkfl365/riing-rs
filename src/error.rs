@@ -73,7 +73,7 @@ pub enum Error {
 
     /// The caller asked for something the hub cannot do (checked before
     /// anything is sent).
-    #[error("invalid argument: {0}")]
+    #[error("{0}")]
     InvalidArgument(&'static str),
 
     /// The reply matched the request but its contents make no sense.
