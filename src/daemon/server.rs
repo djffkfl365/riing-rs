@@ -30,7 +30,7 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
     if UnixStream::connect(path).is_ok() {
         return Err(io::Error::new(
             io::ErrorKind::AddrInUse,
-            format!("{} is in use: is riingd already running?", path.display()),
+            "another process answers on it: is riingd already running?",
         ));
     }
     match fs::remove_file(path) {
