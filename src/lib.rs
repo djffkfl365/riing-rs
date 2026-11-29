@@ -13,6 +13,9 @@
 pub mod discovery;
 pub mod error;
 pub mod hidraw;
+pub mod protocol;
+#[cfg(test)]
+pub(crate) mod sim;
 pub mod transport;
 
 pub use error::{Error, Result};
