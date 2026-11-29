@@ -10,16 +10,19 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use riing::Error;
-use riing::control::{Backend, ColorList, Direct, PortList};
+use riing::control::{self, Backend, ColorList, Direct, HubStatus, PortList, PortResults};
 use riing::device::Model;
 use riing::discovery::{self, HubInfo};
 use riing::lighting::{Effect, Rgb, Speed};
 use riing::protocol::Percent;
 
-/// Errors from the hub, or from choosing a hub (plain messages).
 enum CliError {
+    /// From the hub or the device node.
     Hub(Error),
-    Msg(&'static str),
+    /// A plain message (choosing a hub, partial failures already printed).
+    Msg(String),
+    /// Bad arguments found after clap was done: exit code 2 like clap's.
+    Usage(String),
 }
 
 impl From<Error> for CliError {
@@ -73,9 +76,15 @@ enum LightCommand {
     /// All LEDs off.
     Off,
     /// One color on every LED.
-    Full { color: Rgb },
+    Full {
+        /// rrggbb, e.g. ff0000 (quote '#ff0000' in a shell)
+        color: Rgb,
+    },
     /// One color per LED, in LED order.
-    Leds { colors: ColorList },
+    Leds {
+        /// rrggbb,rrggbb,... (at most 20)
+        colors: ColorList,
+    },
     /// Built-in flow animation.
     Flow { speed: Option<Speed> },
     /// Built-in rainbow animation.
@@ -112,8 +121,14 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            report(&e);
-            ExitCode::FAILURE
+            eprintln!("error: {}", message(&e));
+            if let Some(h) = hint(&e) {
+                eprintln!("hint: {h}");
+            }
+            match e {
+                CliError::Usage(_) => ExitCode::from(2),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }
@@ -138,112 +153,230 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Status => {
             let hubs = select_hubs(cli.hub, true)?;
+            if let [info] = hubs.as_slice() {
+                print!("{}", format_status(&open(info)?.status()?));
+                return Ok(());
+            }
+            let mut failed = 0;
             for (i, info) in hubs.into_iter().enumerate() {
                 if i > 0 {
                     println!();
                 }
-                print_status(open(info)?.as_mut())?;
+                // One unreachable hub must not hide the others.
+                match open(&info).and_then(|mut b| Ok(b.status()?)) {
+                    Ok(s) => print!("{}", format_status(&s)),
+                    Err(e) => {
+                        eprintln!("error: hub {}: {}", info.unit, message(&e));
+                        if let Some(h) = hint(&e) {
+                            eprintln!("hint: {h}");
+                        }
+                        failed += 1;
+                    }
+                }
+            }
+            if failed > 0 {
+                return Err(CliError::Msg(format!("{failed} hub(s) could not be read")));
             }
             Ok(())
         }
         Command::Fan { ports, percent } => {
-            let mut hub = open(single_hub(cli.hub)?)?;
             let speed = Percent::new(percent).expect("clap checked the range");
-            for p in ports.0 {
-                hub.set_fan_speed(p, speed)?;
-            }
-            Ok(())
+            let mut hub = open(&single_hub(cli.hub)?)?;
+            check(hub.set_fan_speed(&ports.0, speed))
         }
         Command::Light { ports, effect } => {
-            let mut hub = open(single_hub(cli.hub)?)?;
             let effect = effect.effect();
-            for p in ports.0 {
-                hub.set_lighting(p, &effect)?;
-            }
-            Ok(())
+            // Catch bad arguments (e.g. 21 colors) before touching the hub.
+            effect
+                .encode()
+                .map_err(|e| CliError::Usage(e.to_string()))?;
+            let mut hub = open(&single_hub(cli.hub)?)?;
+            check(hub.set_lighting(&ports.0, &effect))
         }
     }
 }
 
-fn print_status(hub: &mut dyn Backend) -> Result<()> {
-    let s = hub.status()?;
-    println!(
-        "hub {}  {}  firmware {}",
+/// Print each failed port; fail if any did.
+fn check(results: PortResults) -> Result<()> {
+    let failed: Vec<_> = results.iter().filter(|(_, r)| r.is_err()).collect();
+    if failed.is_empty() {
+        return Ok(());
+    }
+    for (port, r) in &failed {
+        if let Err(e) = r {
+            eprintln!("error: port {port}: {}", chain(e));
+        }
+    }
+    let done = results.len() - failed.len();
+    Err(CliError::Msg(format!(
+        "{} of {} ports failed ({done} applied)",
+        failed.len(),
+        results.len()
+    )))
+}
+
+fn format_status(s: &HubStatus) -> String {
+    let mut out = format!(
+        "hub {}  {}  firmware {}\n",
         s.unit,
         s.devnode.display(),
         s.firmware
     );
     for f in &s.fans {
-        let note = if f.rpm == 0 { "  (no fan)" } else { "" };
-        println!(
-            "  port {}  {:>4}  {:>5} rpm{note}",
+        // A guess: the hub cannot tell. A fan set to 0 % reads 0 rpm too.
+        let note = if f.rpm == 0 && f.speed.get() > 0 {
+            "  (no fan?)"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "  port {}  {:>4}  {:>5} rpm{note}\n",
             f.port,
             f.speed.to_string(),
             f.rpm
-        );
+        ));
     }
-    Ok(())
+    out
 }
 
-/// The hubs a command applies to. `all_ok`: without `--hub`, several hubs
-/// are fine (status shows them all).
-fn select_hubs(unit: Option<u8>, all_ok: bool) -> Result<Vec<HubInfo>> {
-    let hubs = discovery::find_hubs()?;
-    if hubs.is_empty() {
-        return Err(CliError::Msg("no Thermaltake G3 hub found"));
-    }
-    match unit {
-        Some(u) => {
-            let found: Vec<_> = hubs.into_iter().filter(|h| h.unit == u).collect();
-            if found.is_empty() {
-                return Err(CliError::Msg("no hub with that unit number"));
-            }
-            Ok(found)
-        }
-        None if all_ok || hubs.len() == 1 => Ok(hubs),
-        None => Err(CliError::Msg(
-            "several hubs found; pick one with --hub (see riingctl status)",
-        )),
-    }
+fn select_hubs(unit: Option<u8>, several_ok: bool) -> Result<Vec<HubInfo>> {
+    control::choose_hubs(discovery::find_hubs()?, unit, several_ok).map_err(CliError::Msg)
 }
 
 fn single_hub(unit: Option<u8>) -> Result<HubInfo> {
-    let mut hubs = select_hubs(unit, false)?;
-    if hubs.len() > 1 {
-        // Two hubs with the same DIP switch setting.
-        return Err(CliError::Msg(
-            "several hubs share that unit number; give them different DIP switch settings",
-        ));
-    }
-    Ok(hubs.remove(0))
+    Ok(select_hubs(unit, false)?.remove(0))
 }
 
-fn open(info: HubInfo) -> Result<Box<dyn Backend>> {
+fn open(info: &HubInfo) -> Result<Box<dyn Backend>> {
     // Step 6: try the riingd socket first (design 0004, "Access").
-    Ok(Box::new(Direct::open(info)?))
+    match Direct::open(info.clone()) {
+        Ok(d) => Ok(Box::new(d)),
+        Err(Error::Busy(path)) => Err(CliError::Msg(format!(
+            "hub {} ({}) is in use by riingd or another riingctl",
+            info.unit,
+            path.display()
+        ))),
+        Err(e) => Err(e.into()),
+    }
 }
 
-fn report(e: &CliError) {
-    let e = match e {
-        CliError::Msg(m) => {
-            eprintln!("error: {m}");
-            return;
-        }
-        CliError::Hub(e) => e,
-    };
-    let mut msg = match e {
-        Error::Busy(path) => format!("{} is in use by riingd or another riingctl", path.display()),
-        _ => e.to_string(),
-    };
+/// An error and all its sources on one line.
+fn chain(e: &Error) -> String {
+    let mut msg = e.to_string();
     let mut source = e.source();
     while let Some(s) = source {
         msg.push_str(&format!(": {s}"));
         source = s.source();
     }
-    eprintln!("error: {msg}");
-    if let Error::Open { source, .. } = e
-        && source.kind() == ErrorKind::PermissionDenied
-    {
-        eprintln!("hint: run with sudo, or install the udev rule (see README)");
+    msg
+}
+
+fn message(e: &CliError) -> String {
+    match e {
+        CliError::Hub(e) => chain(e),
+        CliError::Msg(m) | CliError::Usage(m) => m.clone(),
+    }
+}
+
+fn hint(e: &CliError) -> Option<&'static str> {
+    match e {
+        CliError::Hub(Error::Open { source, .. })
+            if source.kind() == ErrorKind::PermissionDenied =>
+        {
+            Some("run with sudo, or install the udev rule (see README)")
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind as ClapKind;
+    use riing::protocol::{FanStatus, FirmwareVersion, Port};
+
+    fn parse(args: &[&str]) -> std::result::Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("riingctl").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn parses_commands() {
+        let cli = parse(&["light", "1,3", "ripple", "fast", "ff0000,00ff00"]).unwrap();
+        match cli.command {
+            Command::Light { ports, effect } => {
+                assert_eq!(ports.0.len(), 2);
+                assert!(matches!(effect.effect(), Effect::Ripple(Speed::Fast, c) if c.len() == 2));
+            }
+            _ => panic!("wrong command"),
+        }
+        let cli = parse(&["light", "all", "flow"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Light {
+                effect: LightCommand::Flow { speed: None },
+                ..
+            }
+        ));
+        // --hub is global, so it also works after the subcommand.
+        assert_eq!(parse(&["status", "--hub", "2"]).unwrap().hub, Some(2));
+    }
+
+    #[test]
+    fn bad_arguments_are_usage_errors() {
+        for args in [
+            &["fan", "1", "101"][..],
+            &["fan", "0", "50"],
+            &["fan", "1", "-5"],
+            &["light", "1", "full", "zz"],
+            &["light", "1", "pulse", "normal"],
+            &["frobnicate"],
+        ] {
+            let err = parse(args)
+                .err()
+                .unwrap_or_else(|| panic!("{args:?} parsed"));
+            assert_eq!(err.exit_code(), 2, "{args:?}");
+            assert_ne!(err.kind(), ClapKind::DisplayHelp);
+        }
+    }
+
+    #[test]
+    fn formats_status() {
+        let fan = |port, speed, rpm| FanStatus {
+            port: Port::new(port).unwrap(),
+            speed: Percent::new(speed).unwrap(),
+            rpm,
+            unknown: 0xff,
+        };
+        let s = HubStatus {
+            unit: 1,
+            devnode: "/dev/hidraw1".into(),
+            firmware: FirmwareVersion {
+                major: 2,
+                minor: 0,
+                patch: 3,
+            },
+            fans: vec![fan(1, 60, 1051), fan(4, 60, 0), fan(5, 0, 0)],
+        };
+        assert_eq!(
+            format_status(&s),
+            "hub 1  /dev/hidraw1  firmware 2.0.3\n\
+             \x20 port 1   60%   1051 rpm\n\
+             \x20 port 4   60%      0 rpm  (no fan?)\n\
+             \x20 port 5    0%      0 rpm\n"
+        );
+    }
+
+    #[test]
+    fn messages_and_hints() {
+        let denied = CliError::Hub(Error::Open {
+            path: "/dev/hidraw1".into(),
+            source: std::io::Error::from(ErrorKind::PermissionDenied),
+        });
+        assert_eq!(
+            message(&denied),
+            "cannot open /dev/hidraw1: permission denied"
+        );
+        assert!(hint(&denied).is_some());
+        assert!(hint(&CliError::Msg("x".into())).is_none());
     }
 }

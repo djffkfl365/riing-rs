@@ -22,11 +22,18 @@ pub struct HubStatus {
     pub fans: Vec<FanStatus>,
 }
 
+/// Outcome per port of a command sent to several ports. Every port is
+/// tried, so one failing port does not leave the others unchanged.
+pub type PortResults = Vec<(Port, Result<()>)>;
+
 /// One hub, reached directly or (step 6) through riingd.
+///
+/// Commands take a list of ports so that the socket backend can send one
+/// request for all of them and report per port.
 pub trait Backend {
     fn status(&mut self) -> Result<HubStatus>;
-    fn set_fan_speed(&mut self, port: Port, speed: Percent) -> Result<()>;
-    fn set_lighting(&mut self, port: Port, effect: &Effect) -> Result<()>;
+    fn set_fan_speed(&mut self, ports: &[Port], speed: Percent) -> PortResults;
+    fn set_lighting(&mut self, ports: &[Port], effect: &Effect) -> PortResults;
 }
 
 /// Talks to the hub itself, holding the riing lock (design 0001).
@@ -68,13 +75,60 @@ impl<T: Transport> Backend for Direct<T> {
         })
     }
 
-    fn set_fan_speed(&mut self, port: Port, speed: Percent) -> Result<()> {
-        self.hub.set_fan_speed(port, speed)
+    fn set_fan_speed(&mut self, ports: &[Port], speed: Percent) -> PortResults {
+        ports
+            .iter()
+            .map(|&p| (p, self.hub.set_fan_speed(p, speed)))
+            .collect()
     }
 
-    fn set_lighting(&mut self, port: Port, effect: &Effect) -> Result<()> {
-        self.hub.set_lighting(port, effect)
+    fn set_lighting(&mut self, ports: &[Port], effect: &Effect) -> PortResults {
+        ports
+            .iter()
+            .map(|&p| (p, self.hub.set_lighting(p, effect)))
+            .collect()
     }
+}
+
+/// Pick the hubs a command applies to from the discovered ones.
+/// `several_ok`: without `unit`, more than one hub is fine (status shows
+/// them all). Errors are messages for the user.
+pub fn choose_hubs(
+    hubs: Vec<HubInfo>,
+    unit: Option<u8>,
+    several_ok: bool,
+) -> std::result::Result<Vec<HubInfo>, String> {
+    if hubs.is_empty() {
+        return Err("no Thermaltake G3 hub found".into());
+    }
+    let units = || {
+        let u: Vec<String> = hubs.iter().map(|h| h.unit.to_string()).collect();
+        u.join(", ")
+    };
+    let chosen = match unit {
+        Some(u) => {
+            let found: Vec<_> = hubs.iter().filter(|h| h.unit == u).cloned().collect();
+            if found.is_empty() {
+                return Err(format!("no hub with unit {u} (found: {})", units()));
+            }
+            found
+        }
+        None if several_ok || hubs.len() == 1 => return Ok(hubs),
+        None => {
+            return Err(format!(
+                "several hubs found (units {}); pick one with --hub",
+                units()
+            ));
+        }
+    };
+    if chosen.len() > 1 && !several_ok {
+        return Err(format!(
+            "{} hubs share unit {}; give them different DIP switch settings",
+            chosen.len(),
+            chosen[0].unit
+        ));
+    }
+    Ok(chosen)
 }
 
 /// A set of ports from the command line: `2`, `1,3`, `1-3`, `all`.
@@ -90,7 +144,11 @@ impl FromStr for PortList {
         if s == "all" {
             return Ok(PortList(Port::ALL.to_vec()));
         }
-        let port = |t: &str| t.parse().ok().and_then(Port::new).ok_or(BAD);
+        // One digit only: rejects "+1", "01" and "".
+        let port = |t: &str| match t.as_bytes() {
+            [d @ b'1'..=b'5'] => Port::new(d - b'0').ok_or(BAD),
+            _ => Err(BAD),
+        };
         let mut ports = Vec::new();
         for part in s.split(',') {
             match part.split_once('-') {
@@ -146,7 +204,7 @@ mod tests {
         assert_eq!(ports("1-3"), [1, 2, 3]);
         assert_eq!(ports("1-2,2,5"), [1, 2, 5]);
         assert_eq!(ports("all"), [1, 2, 3, 4, 5]);
-        for bad in ["", "0", "6", "3-1", "1-", "a", "1,,2", "1-6"] {
+        for bad in ["", "0", "6", "3-1", "1-", "a", "1,,2", "1-6", "+1", "01"] {
             assert!(bad.parse::<PortList>().is_err(), "{bad:?}");
         }
     }
@@ -171,8 +229,68 @@ mod tests {
         assert_eq!(s.fans.len(), 5);
         assert_eq!(s.fans[3].rpm, 0);
 
-        b.set_fan_speed(Port::new(2).unwrap(), Percent::new(40).unwrap())
-            .unwrap();
+        let res = b.set_fan_speed(&[Port::new(2).unwrap()], Percent::new(40).unwrap());
+        assert!(res.iter().all(|(_, r)| r.is_ok()));
         assert_eq!(b.status().unwrap().fans[1].speed.get(), 40);
+    }
+
+    #[test]
+    fn every_port_is_tried_when_one_fails() {
+        let info = HubInfo {
+            devnode: "/dev/hidraw9".into(),
+            product_id: 0x1fa5,
+            unit: 1,
+        };
+        // The reply to the second set (port 2) is lost every time.
+        let mut b = Direct::new(
+            info,
+            FakeHub {
+                drop_reply_to: vec![1, 2, 3],
+                ..FakeHub::initialized()
+            },
+        );
+        let res = b.set_fan_speed(&Port::ALL[..3], Percent::new(50).unwrap());
+        let ok: Vec<bool> = res.iter().map(|(_, r)| r.is_ok()).collect();
+        assert_eq!(ok, [true, false, true]);
+    }
+
+    fn hub(unit: u8, n: u8) -> HubInfo {
+        HubInfo {
+            devnode: format!("/dev/hidraw{n}").into(),
+            product_id: 0x1fa5 + u16::from(unit) - 1,
+            unit,
+        }
+    }
+
+    #[test]
+    fn chooses_hubs() {
+        assert!(choose_hubs(vec![], None, true).is_err());
+        assert_eq!(choose_hubs(vec![hub(1, 1)], None, false).unwrap().len(), 1);
+        assert_eq!(
+            choose_hubs(vec![hub(1, 1), hub(2, 3)], None, true)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            choose_hubs(vec![hub(1, 1), hub(2, 3)], None, false).unwrap_err(),
+            "several hubs found (units 1, 2); pick one with --hub"
+        );
+        assert_eq!(
+            choose_hubs(vec![hub(1, 1), hub(2, 3)], Some(2), false).unwrap()[0].unit,
+            2
+        );
+        assert_eq!(
+            choose_hubs(vec![hub(1, 1)], Some(2), true).unwrap_err(),
+            "no hub with unit 2 (found: 1)"
+        );
+        // Same DIP switch setting on two hubs.
+        assert_eq!(
+            choose_hubs(vec![hub(1, 1), hub(1, 3)], Some(1), true)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(choose_hubs(vec![hub(1, 1), hub(1, 3)], Some(1), false).is_err());
     }
 }

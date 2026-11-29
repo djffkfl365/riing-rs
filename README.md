@@ -6,7 +6,8 @@ Linux driver, daemon and CLI for Thermaltake **TT RGB Plus** fan hubs
 A rewrite of [linux_thermaltake_riing](https://github.com/chestm007/linux_thermaltake_riing)
 by Max Chesterfield. Not affiliated with or endorsed by Thermaltake.
 
-> Status: early development. Nothing works yet.
+> Status: early development. `riingctl` works (status, fan speed, lighting);
+> the daemon (`riingd`) is not written yet.
 
 > **AI disclosure:** this project is vibe coded with [Claude Code](https://claude.com/claude-code).
 > Code is written by Claude and reviewed and hardware-tested by the maintainer
@@ -27,6 +28,22 @@ by Max Chesterfield. Not affiliated with or endorsed by Thermaltake.
 | TT RGB Plus hub (G3) | `264a:1fa5` + (unit − 1) | in progress (tested: unit 1) |
 | Riing Plus fan (12 LEDs) | via hub | planned |
 | Pure Plus 12 RGB fan (9 LEDs) | via hub | tested: fan + lighting, LED 0 at 2 o'clock, clockwise |
+
+## Usage
+
+```
+riingctl status                     # firmware, speed and RPM per port
+riingctl fan 1-3 60                 # fans on ports 1-3 to 60 %
+riingctl light all full 39c5bb      # one color on every LED
+riingctl light 1 leds ff0000,00ff00 # per-LED colors
+riingctl light all spectrum slow    # built-in rainbow
+riingctl light all off
+riingctl models                     # device names for the config
+```
+
+Needs access to `/dev/hidrawN` (root until the udev rule exists).
+Nothing is saved on the hub; its own profile comes back after a power
+cycle.
 
 ## Protocol notes
 
@@ -52,7 +69,7 @@ first color. Init does not reset fan speed or lighting. Details:
 2. [x] `hidraw` transport + hub discovery
 3. [x] Protocol: init, get/set fan speed
 4. [x] Device models (Riing Plus, Pure Plus) + lighting
-5. [ ] `riingctl` CLI
+5. [x] `riingctl` CLI
 6. [ ] `riingd` daemon + TOML config + fan curves
 7. [ ] udev rule, systemd unit, packaging
 

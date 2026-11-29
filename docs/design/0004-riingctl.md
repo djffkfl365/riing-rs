@@ -1,6 +1,6 @@
 # 0004: riingctl (step 5)
 
-Status: **draft**.
+Status: **implemented** (step 5). Hardware-tested 2026-11-29.
 
 ## Goal
 
@@ -34,11 +34,12 @@ hub 1  /dev/hidraw1  firmware 2.0.3
   port 1   60%  1051 rpm
   port 2   60%  1043 rpm
   port 3   60%  1033 rpm
-  port 4   60%     0 rpm  (no fan)
-  port 5   60%     0 rpm  (no fan)
+  port 4   60%     0 rpm  (no fan?)
+  port 5   60%     0 rpm  (no fan?)
 ```
 
-"no fan" is a guess from 0 RPM; the hub cannot tell (design 0003).
+"no fan?" is a guess from 0 RPM at a speed above 0 %; the hub cannot tell
+(design 0003).
 
 Nothing is saved to the hub (`32 53` is never sent): the hub's own
 profile comes back after a power cycle, and riingd (step 6) re-applies
@@ -52,6 +53,17 @@ its state when it runs.
 3. `Busy` → error: "hub 1 is in use by riingd or another riingctl".
    With step 6: socket missing but lock held → "riingd is running but not
    responding".
+
+Multi-port commands (`fan 1-3 50`) try every port and print each port
+that failed; exit code 1 if any did. `status` with several hubs prints
+every hub it can reach and reports the others.
+
+Arguments clap cannot check (e.g. 21 colors) are checked before the hub
+is opened and also exit with 2.
+
+For step 6: the socket backend needs its own error case (e.g.
+`Error::Daemon(String)` for an error reported by riingd), and with riingd
+running the CLI should send `--hub` to riingd instead of scanning sysfs.
 
 So the CLI code talks to a small trait (`Backend`: status, set fan, set
 lighting), with a direct implementation now and a socket implementation
