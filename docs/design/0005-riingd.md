@@ -1,0 +1,176 @@
+# 0005: riingd (step 6)
+
+Status: **draft**.
+
+## Goal
+
+A small daemon that owns the hubs (design 0001): runs fan curves from
+temperature sensors, applies a fixed lighting effect if configured,
+survives a hub that is missing or unplugged, and answers `riingctl`
+through a Unix socket.
+
+Fixes upstream issues: #41 (CPU use: no Python, no psutil, sensors read
+straight from sysfs, nothing runs between ticks), #49 (no crash without
+a hub).
+
+## Config
+
+`/etc/riing/riingd.toml` (override with `--config`). `riingd --check`
+parses it, prints what it understood and exits.
+
+```toml
+interval = "2s"            # control loop tick (default 2 s)
+exit_speed = 100           # % set on all riingd-owned fans at shutdown
+
+[[hub]]
+unit = 1                   # DIP switch; default 1
+fans = "riingd"            # riingd (default) | none
+lighting = "none"          # none (default) | riingd | external
+
+  [[hub.port]]
+  port = 1
+  model = "pure-plus"      # see `riingctl models`
+  fan = "curve:cpu"        # "fixed:60" | "curve:<name>" | "none" (default)
+  light = { effect = "full", color = "39c5bb" }   # used if lighting = "riingd"
+
+  [[hub.port]]
+  port = "2-3"             # same settings for several ports
+  model = "pure-plus"
+  fan = "curve:cpu"
+
+[curve.cpu]
+sensors = ["coretemp:Package id 0"]  # hottest of these is used
+points = [[35, 30], [50, 45], [65, 70], [80, 100]]   # [°C, %]
+hysteresis = 3             # °C; default 3
+fail_speed = 100           # % while no sensor can be read; default 100
+```
+
+Rules checked at load time (error with file:line from the toml crate):
+ports 1–5 and not listed twice per hub, model names known, curve names
+exist, points sorted by temperature with speeds 0–100, `light` only
+allowed when `lighting = "riingd"`, effect valid for the model (color
+count ≤ LED count).
+
+`light` keys: `effect` = off | full | leds | flow | spectrum | ripple |
+blink | pulse | wave, `color` / `colors`, `speed`. Same vocabulary as
+`riingctl light`.
+
+### Sensors
+
+`chip` or `chip:label`, matched against `/sys/class/hwmon/*/name` and
+`temp*_label` (hwmon numbers change between boots, names do not). All
+matches count and the **hottest** wins, so two `nvme` chips are both
+watched. No match at startup → config error. A read that fails later →
+`fail_speed` for that curve and a warning (once, not every tick).
+
+### Curves
+
+- Linear interpolation between points; below the first point → first
+  speed, above the last → last speed.
+- Hysteresis: speed goes up at once, but only goes down when the
+  temperature has dropped `hysteresis` °C below the one that set the
+  current speed. Stops fans from hunting around a point.
+- A new speed is only sent when it differs from the last one sent.
+
+## Architecture
+
+No async runtime. Plain threads and channels; the work is a few small
+messages per second.
+
+```
+          ┌──────────── control thread ─────────────┐
+sensors → │ every tick: temps → curves → SetFan msgs │
+          └──────────────────┬───────────────────────┘
+                             │ mpsc
+socket thread ──── requests ─┤
+(riingctl)                   ▼
+                     hub thread (one per hub)
+                     owns Hub<HidrawDevice> + flock
+                     state: wanted fan speeds, lighting
+```
+
+- **Hub thread** (one per configured hub): the only code that touches
+  that hub (design 0001 section 2). Receives commands with a reply
+  channel. Keeps the *wanted* state (speed per port, lighting) and
+  re-applies it after reconnect.
+- **Control thread**: wakes every `interval`, reads sensors, computes
+  curves, sends `SetFan` to hub threads.
+- **Socket thread**: `/run/riing/riingd.sock`, one request per line,
+  JSON (see below). Handles one client at a time (requests are tiny).
+- **Main thread**: signals. SIGTERM/SIGINT → stop control loop, set
+  riingd-owned fans to `exit_speed`, exit. Default 100 %: if riingd stops,
+  nobody watches temperatures anymore, so the safe state is full speed.
+  `exit_speed = "keep"` leaves them as they are.
+
+### Missing / unplugged hub
+
+- Hub not present at start → hub thread waits, checks `find_hubs()` every
+  5 s (a directory read; no udev library). Commands for it answer
+  "hub 1 not connected".
+- `Error::Disconnected` → drop the device, back to waiting. On reconnect:
+  apply all wanted fan speeds and lighting again.
+- `Busy` at start (another riingctl, or a second riingd) → retry every
+  5 s with a warning, do not exit.
+
+## Socket protocol
+
+Line-delimited JSON, one request and one response per line, so
+`socat` works for debugging and other tools (status bars) can read it.
+
+```json
+{"cmd":"status"}                                  // all hubs
+{"cmd":"status","hub":1}
+{"cmd":"fan","hub":1,"ports":[1,2],"speed":80}    // manual override
+{"cmd":"fan","hub":1,"ports":[1,2],"speed":"auto"} // back to config
+{"cmd":"light","hub":1,"ports":[1],"effect":{"effect":"full","color":"ff0000"}}
+```
+
+Responses: `{"ok":true,"hubs":[...]}` / `{"ok":true,"ports":[{"port":1,"error":null}...]}`
+/ `{"ok":false,"error":"hub 1 not connected"}`.
+
+- `fan` with a number overrides the curve for those ports until `auto`
+  or a daemon restart. `riingctl fan 1 auto` is new.
+- `fan` on a hub with `fans = "none"` is refused (design 0001: someone
+  else owns fans).
+- `light` is always accepted (explicit user action, like riingctl
+  direct). If `lighting = "riingd"` it becomes the new wanted state until
+  restart.
+- Socket file mode 0660; group is set by systemd / the udev group in
+  step 7.
+
+### riingctl with riingd
+
+`open()` connects to the socket first (design 0004). Connected → a
+`Socket` backend sends `--hub` to riingd, no sysfs scan. Socket missing
+or refused → direct access as today; then `Busy` means "riingd is
+running but not responding" only if the socket file exists.
+New error case `Error::Daemon(String)` carries riingd's message.
+
+## Dependencies added
+
+`serde` (derive), `toml`, `serde_json`: config and socket format.
+`signal-hook`: SIGTERM/SIGINT without unsafe code of our own. All widely
+used, pure Rust.
+
+## Testing
+
+- Config, curves, sensor matching: unit tests with fixture files
+  (fake `/sys/class/hwmon` in a temp dir, like discovery).
+- Hub thread: run against `FakeHub`, including disconnect and reconnect
+  (FakeHub gets a "unplugged" switch).
+- Socket protocol: request/response parsing; one end-to-end test with a
+  real Unix socket in a temp dir and a FakeHub behind it.
+- Hardware: run riingd in the foreground with a test config, watch
+  `riingctl status` through the socket, override and `auto`, stop with
+  Ctrl-C and check `exit_speed`.
+
+## Order of work
+
+6a config + curves + sensors · 6b hub thread + control loop ·
+6c socket + riingctl `Socket` backend · 6d signals, reconnect, exit speed.
+Each part gets its own commits and tests.
+
+## Not in this step
+
+Animated custom effects (temperature colors, rotating patterns), a
+`reload` command, OpenRGB SDK integration.
