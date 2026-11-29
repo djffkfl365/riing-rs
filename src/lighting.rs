@@ -67,6 +67,22 @@ pub enum Speed {
     Slow,
 }
 
+impl FromStr for Speed {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "extreme" => Ok(Speed::Extreme),
+            "fast" => Ok(Speed::Fast),
+            "normal" => Ok(Speed::Normal),
+            "slow" => Ok(Speed::Slow),
+            _ => Err(Error::InvalidArgument(
+                "speed must be extreme, fast, normal or slow",
+            )),
+        }
+    }
+}
+
 impl Speed {
     fn byte(self) -> u8 {
         match self {
@@ -79,6 +95,10 @@ impl Speed {
 }
 
 /// What one port's LEDs should do.
+///
+/// Color lists are not checked against the device's LED count here; extra
+/// colors are ignored by the device and missing ones leave LEDs in an
+/// unknown state. Build them with [`crate::device::Model::led_count`].
 ///
 /// Speed is part of the variant on purpose: the mode byte is
 /// `mode + speed`, and adding a speed to PerLed (`18`) would turn it
@@ -110,6 +130,16 @@ impl Effect {
             Effect::PerLed(c) => (PER_LED, c),
             Effect::Full(c) => return Ok((FULL, grb(&[*c; MAX_LEDS]))),
         };
+        let animated_with_colors = matches!(
+            self,
+            Effect::Ripple(..) | Effect::Blink(..) | Effect::Pulse(..) | Effect::Wave(..)
+        );
+        if animated_with_colors && colors.is_empty() {
+            // What the hub does with no colors here is unknown.
+            return Err(Error::InvalidArgument(
+                "this effect needs at least one color",
+            ));
+        }
         if colors.len() > MAX_LEDS {
             return Err(Error::InvalidArgument("more than 20 LEDs in one effect"));
         }
@@ -142,16 +172,19 @@ mod tests {
         assert_eq!(Effect::Flow(Speed::Slow).encode().unwrap(), (0x03, vec![]));
         assert_eq!(Effect::Spectrum(Speed::Normal).encode().unwrap().0, 0x06);
         assert_eq!(
-            Effect::Ripple(Speed::Fast, vec![]).encode().unwrap().0,
+            Effect::Ripple(Speed::Fast, vec![RED]).encode().unwrap().0,
             0x09
         );
         assert_eq!(
-            Effect::Blink(Speed::Extreme, vec![]).encode().unwrap().0,
+            Effect::Blink(Speed::Extreme, vec![RED]).encode().unwrap().0,
             0x0c
         );
-        assert_eq!(Effect::Pulse(Speed::Slow, vec![]).encode().unwrap().0, 0x13);
         assert_eq!(
-            Effect::Wave(Speed::Normal, vec![]).encode().unwrap().0,
+            Effect::Pulse(Speed::Slow, vec![RED]).encode().unwrap().0,
+            0x13
+        );
+        assert_eq!(
+            Effect::Wave(Speed::Normal, vec![RED]).encode().unwrap().0,
             0x16
         );
         assert_eq!(Effect::PerLed(vec![]).encode().unwrap().0, 0x18);
@@ -172,6 +205,18 @@ mod tests {
             .encode()
             .unwrap_err();
         assert!(matches!(err, Error::InvalidArgument(_)), "{err:?}");
+    }
+
+    #[test]
+    fn animated_color_effects_need_a_color() {
+        assert!(Effect::Pulse(Speed::Normal, vec![]).encode().is_err());
+        assert!(Effect::PerLed(vec![]).encode().is_ok());
+    }
+
+    #[test]
+    fn parses_speeds() {
+        assert_eq!("slow".parse::<Speed>().unwrap(), Speed::Slow);
+        assert!("Slow".parse::<Speed>().is_err());
     }
 
     #[test]

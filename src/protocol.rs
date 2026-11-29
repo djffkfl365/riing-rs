@@ -510,4 +510,26 @@ mod tests {
         assert!(!err.is_transient());
         assert!(hub.transport().requests.is_empty());
     }
+
+    #[test]
+    fn lighting_edge_cases() {
+        use crate::lighting::{MAX_LEDS, Rgb};
+        // Uninitialized hub: lighting is re-sent after init.
+        let mut hub = Hub::new(FakeHub::default());
+        let blue = Rgb::new(0, 0, 0xff);
+        hub.set_lighting(port(5), &Effect::PerLed(vec![blue; MAX_LEDS]))
+            .unwrap();
+        assert_eq!(sent(&hub), [[0x32, 0x52], [0xfe, 0x33], [0x32, 0x52]]);
+        // 20 colors fill the 64-byte report exactly.
+        let req = hub.transport().lighting[4].unwrap();
+        assert_eq!(&req[61..], &[0x00, 0x00, 0xff]);
+
+        // Rejected by the hub.
+        hub.transport.set_status = 0xfe;
+        let err = hub.set_lighting(port(1), &Effect::Full(blue)).unwrap_err();
+        assert!(
+            matches!(err, Error::Rejected { status: 0xfe, .. }),
+            "{err:?}"
+        );
+    }
 }

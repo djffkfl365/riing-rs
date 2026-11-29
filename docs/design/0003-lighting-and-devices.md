@@ -62,6 +62,15 @@ impl<T: Transport> Hub<T> {
 }
 ```
 
+Checks done before sending (`Error::InvalidArgument`): more than 20
+colors; Ripple / Blink / Pulse / Wave with no color at all (hub behavior
+unknown). Not checked: color count vs. the device's LED count; that is
+the caller's job (`Model::led_count()`), the daemon will build effects
+per model.
+
+Animation frames (step 6) should use a `Hub` with fewer retries
+(`with_retries(0)`): a lost frame is replaced by the next one anyway.
+
 ## Device models
 
 The hub cannot tell what is connected to a port (no query for it; the

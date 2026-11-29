@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use riing::discovery;
 use riing::hidraw::HidrawDevice;
-use riing::lighting::{Effect, Rgb, Speed};
+use riing::lighting::{Effect, MAX_LEDS, Rgb};
 use riing::protocol::{Hub, Percent, Port};
 use riing::transport;
 
@@ -77,17 +77,16 @@ fn run() -> Result<(), Box<dyn Error>> {
         "full" => Effect::Full(colors(args.get(1))?[0]),
         "leds" => Effect::PerLed(colors(args.get(1))?),
         "off" => Effect::Full(Rgb::OFF),
-        "spectrum" => Effect::Spectrum(match args.get(1).map(String::as_str) {
-            None | Some("normal") => Speed::Normal,
-            Some("extreme") => Speed::Extreme,
-            Some("fast") => Speed::Fast,
-            Some("slow") => Speed::Slow,
-            Some(s) => return Err(format!("unknown speed {s:?}").into()),
-        }),
+        "spectrum" => Effect::Spectrum(args.get(1).map_or("normal", String::as_str).parse()?),
         "raw-full" => {
             // FULL (19) with different colors per LED, bypassing Effect::Full,
             // to see whether the hub reads only the first color.
             let c = colors(args.get(1))?;
+            if c.len() > MAX_LEDS {
+                return Err(format!("at most {MAX_LEDS} colors").into());
+            }
+            // Raw transact below has no lazy init, so make sure here.
+            hub.init()?;
             let mut dev = hub.into_transport();
             for p in ports {
                 let mut req = vec![0x32, 0x52, p.get(), 0x19];
@@ -98,7 +97,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Duration::from_millis(250),
                     |r| r.starts_with(&[0x32, 0x52]),
                 )?;
-                println!("port {p}: reply status {:02x}", reply[2]);
+                if reply[2] != 0xfc {
+                    return Err(format!("port {p}: hub rejected, status {:02x}", reply[2]).into());
+                }
+                println!("port {p}: ok");
             }
             return Ok(());
         }
@@ -125,6 +127,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     for p in ports {
         hub.set_lighting(p, &effect)?;
     }
-    println!("ok ({} inits)", hub.init_count());
+    println!("ok (automatic inits: {})", hub.init_count());
     Ok(())
 }
