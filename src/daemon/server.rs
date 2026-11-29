@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Unix socket riingctl talks to (docs/design/0005, "Socket protocol").
+
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::thread;
+use std::time::Duration;
+
+use crate::ipc::{FanSpeed, HubReport, PortReport, Request, Response};
+use crate::lighting::MAX_LEDS;
+use crate::protocol::Port;
+
+use super::config::Config;
+use super::log;
+use super::worker::WorkerHandle;
+
+/// A client that sends nothing for this long is dropped, so one stuck
+/// client cannot block the others for good.
+const CLIENT_IDLE: Duration = Duration::from_secs(30);
+/// Longest request line accepted.
+const MAX_LINE: u64 = 64 * 1024;
+
+/// Bind the socket, replacing a stale file from a riingd that died, but
+/// refusing to start when another riingd is answering on it.
+pub fn bind(path: &Path) -> io::Result<UnixListener> {
+    if UnixStream::connect(path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!("{} is in use: is riingd already running?", path.display()),
+        ));
+    }
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(path)?;
+    // Owner and group (set by systemd / the udev group, step 7).
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
+    Ok(listener)
+}
+
+/// Serve clients one at a time, forever, on a background thread.
+pub fn spawn(listener: UnixListener, config: Config, workers: Vec<WorkerHandle>) {
+    thread::Builder::new()
+        .name("socket".into())
+        .spawn(move || {
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(s) => {
+                        if let Err(e) = serve_client(s, &config, &workers) {
+                            log::warn(format!("socket client: {e}"));
+                        }
+                    }
+                    Err(e) => log::warn(format!("socket accept: {e}")),
+                }
+            }
+        })
+        .expect("spawning a thread");
+}
+
+fn serve_client(stream: UnixStream, config: &Config, workers: &[WorkerHandle]) -> io::Result<()> {
+    stream.set_read_timeout(Some(CLIENT_IDLE))?;
+    stream.set_write_timeout(Some(CLIENT_IDLE))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = BufReader::new(stream).take(MAX_LINE);
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+        if !line.ends_with('\n') {
+            // Hit MAX_LINE (or EOF mid-line): not a request we can parse.
+            let mut out =
+                serde_json::to_string(&Response::error("request too long")).expect("serializes");
+            out.push('\n');
+            writer.write_all(out.as_bytes())?;
+            return Ok(());
+        }
+        reader.set_limit(MAX_LINE);
+        let response = match serde_json::from_str::<Request>(&line) {
+            Ok(req) => handle(req, config, workers),
+            Err(e) => Response::error(format!("bad request: {e}")),
+        };
+        let mut out = serde_json::to_string(&response).expect("responses always serialize");
+        out.push('\n');
+        writer.write_all(out.as_bytes())?;
+    }
+}
+
+/// The worker for `hub`, or riingd's only hub when `hub` is `None`.
+fn worker(hub: Option<u8>, workers: &[WorkerHandle]) -> Result<&WorkerHandle, String> {
+    match hub {
+        Some(u) => workers
+            .iter()
+            .find(|w| w.unit == u)
+            .ok_or_else(|| format!("hub {u} is not in riingd's config")),
+        None => match workers {
+            [w] => Ok(w),
+            [] => Err("riingd has no hubs configured".into()),
+            _ => Err("several hubs configured; pick one with --hub".into()),
+        },
+    }
+}
+
+fn ok_ports(report: Vec<(Port, Result<(), String>)>) -> Response {
+    let ok = report.iter().all(|(_, r)| r.is_ok());
+    Response {
+        ok,
+        error: (!ok).then(|| "some ports failed".into()),
+        hubs: Vec::new(),
+        ports: report
+            .into_iter()
+            .map(|(port, r)| PortReport {
+                port,
+                error: r.err(),
+            })
+            .collect(),
+    }
+}
+
+pub fn handle(req: Request, config: &Config, workers: &[WorkerHandle]) -> Response {
+    match req {
+        Request::Status { hub } => {
+            let chosen: Vec<&WorkerHandle> = match hub {
+                None => workers.iter().collect(),
+                Some(_) => match worker(hub, workers) {
+                    Ok(w) => vec![w],
+                    Err(e) => return Response::error(e),
+                },
+            };
+            let hubs: Vec<HubReport> = chosen
+                .into_iter()
+                .map(|w| match w.status() {
+                    Ok(s) => HubReport {
+                        unit: w.unit,
+                        status: Some(s),
+                        error: None,
+                    },
+                    Err(e) => HubReport {
+                        unit: w.unit,
+                        status: None,
+                        error: Some(e),
+                    },
+                })
+                .collect();
+            Response {
+                ok: hubs.iter().all(|h| h.error.is_none()),
+                error: None,
+                hubs,
+                ports: Vec::new(),
+            }
+        }
+        Request::Fan { hub, ports, speed } => {
+            let w = match worker(hub, workers) {
+                Ok(w) => w,
+                Err(e) => return Response::error(e),
+            };
+            let speed = match speed {
+                FanSpeed::Percent(p) => Some(p),
+                FanSpeed::Auto(_) => None,
+            };
+            ok_ports(w.set_manual(ports, speed))
+        }
+        Request::Light { hub, ports, effect } => {
+            let w = match worker(hub, workers) {
+                Ok(w) => w,
+                Err(e) => return Response::error(e),
+            };
+            let hub_config = config.hubs.iter().find(|h| h.unit == w.unit);
+            let mut report = Vec::new();
+            for port in ports {
+                // Check the effect against the model on that port, if known.
+                let leds = hub_config
+                    .and_then(|h| h.ports.get(&port))
+                    .map_or(MAX_LEDS, |p| p.model.led_count());
+                match effect.to_effect(leds) {
+                    Ok(e) => report.extend(w.set_light(vec![port], e)),
+                    Err(e) => report.push((port, Err(e))),
+                }
+            }
+            ok_ports(report)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::worker::{self, Connect};
+    use crate::discovery::HubInfo;
+    use crate::ipc::Client;
+    use crate::protocol::Percent;
+    use crate::sim::{FakeHub, SharedHub};
+
+    struct Always(SharedHub);
+
+    impl Connect for Always {
+        type T = SharedHub;
+        fn connect(&mut self) -> crate::Result<Option<(HubInfo, SharedHub)>> {
+            let info = HubInfo {
+                devnode: "/dev/fake".into(),
+                product_id: 0x1fa5,
+                unit: 1,
+            };
+            Ok(Some((info, self.0.clone())))
+        }
+    }
+
+    const CONFIG: &str = r#"
+[[hub]]
+unit = 1
+  [[hub.port]]
+  port = 1
+  model = "pure-plus"
+  fan = "fixed:40"
+"#;
+
+    #[test]
+    fn end_to_end_over_a_real_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("riingd.sock");
+        let config = Config::from_toml(CONFIG).unwrap();
+        let hub = SharedHub::new(FakeHub::default());
+        let (w, _join) = worker::spawn(config.hubs[0].clone(), Always(hub.clone()));
+        w.set_auto(Port::new(1).unwrap(), Percent::new(40).unwrap());
+
+        let listener = bind(&path).unwrap();
+        spawn(listener, config, vec![w]);
+        // A second riingd must not steal the socket.
+        assert!(bind(&path).is_err());
+
+        let mut c = Client::connect(&path).unwrap().expect("listening");
+        let hubs = c.status(None).unwrap();
+        assert_eq!(hubs[0].status.as_ref().unwrap().fans[0].speed.get(), 40);
+
+        let p1 = Port::new(1).unwrap();
+        let res = c.set_fan(Some(1), &[p1], Percent::new(85));
+        assert!(res[0].1.is_ok());
+        assert_eq!(hub.lock().speeds[0], 85);
+        let res = c.set_fan(None, &[p1], None);
+        assert!(res[0].1.is_ok());
+        assert_eq!(hub.lock().speeds[0], 40);
+
+        // Errors come back as messages.
+        assert!(
+            c.status(Some(7))
+                .unwrap_err()
+                .to_string()
+                .contains("not in riingd's config")
+        );
+        let r = c
+            .call(&Request::Light {
+                hub: None,
+                ports: vec![p1],
+                effect: crate::daemon::config::LightSpec {
+                    effect: "leds".into(),
+                    color: None,
+                    colors: Some(["ff0000"; 10].join(",")),
+                    speed: None,
+                },
+            })
+            .unwrap();
+        assert!(!r.ok);
+        assert!(r.ports[0].error.as_ref().unwrap().contains("9 LEDs"));
+    }
+
+    #[test]
+    fn garbage_gets_an_error_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        spawn(bind(&path).unwrap(), Config::from_toml("").unwrap(), vec![]);
+        let mut s = UnixStream::connect(&path).unwrap();
+        s.write_all(b"hello\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(&s).read_line(&mut line).unwrap();
+        let r: Response = serde_json::from_str(&line).unwrap();
+        assert!(!r.ok);
+        assert!(r.error.unwrap().contains("bad request"));
+    }
+
+    #[test]
+    fn stale_socket_file_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        drop(bind(&path).unwrap()); // listener gone, file stays
+        assert!(path.exists());
+        bind(&path).expect("stale file replaced");
+    }
+}
