@@ -1,6 +1,7 @@
 # 0003: Lighting and device models (step 4)
 
-Status: **draft**.
+Status: **implemented** (step 4). Hardware-tested 2026-11-29 on a G3 hub
+(firmware 2.0.3) with 3× Pure Plus 12 RGB.
 
 ## Scope
 
@@ -90,7 +91,23 @@ where LED 0 sits, seen from the front of the fan, and whether LED 1 is
 clockwise or counter-clockwise from it. The daemon needs this for effects
 that move around the ring.
 
-## Hardware test (visible!)
+## Hardware results (2026-11-29)
+
+| Question | Result |
+| --- | --- |
+| Color order | **GRB confirmed**: full `ff0000` looks red |
+| Pure Plus LED 0 | **2 o'clock** seen from the front (logo side) |
+| Numbering direction | **clockwise** |
+| Per LED with 3 of 9 colors set | exactly the 3 LEDs lit, rest off |
+| FULL with mixed colors | **only the first color is used** (all red) |
+| Does `fe 33` reset lighting? (0001 Q2) | **no**, lighting unchanged |
+| Does `fe 33` reset fan speed? (0001 Q1) | **no**, 50 % stayed 50 % |
+
+Side note: RPM follows a speed change slowly (60 → 50 %: 1051 → 1020 →
+1007 RPM over ~4 s, then back to 60 % still read 990 after 3 s). Fan
+curves must not expect RPM to match the set speed right away.
+
+## Hardware test procedure (visible!)
 
 The fans' lighting changes during the test. Each step waits for the
 maintainer to look and type what they see; answers go to a log file.

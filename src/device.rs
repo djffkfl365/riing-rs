@@ -11,6 +11,16 @@ use std::str::FromStr;
 use crate::error::{Error, Result};
 use crate::lighting::MAX_LEDS;
 
+/// Where the LEDs sit on a round device, seen from the front (the side
+/// with the logo in the middle). Effects that move around the ring need it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RingLayout {
+    /// Clock position of LED 0 (12 = top).
+    pub first_led_oclock: u8,
+    /// LED 1 comes after LED 0 in clockwise direction.
+    pub clockwise: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Model {
     /// Riing Plus 12/14/20 fan.
@@ -65,6 +75,18 @@ impl Model {
             Model::RiingPlus | Model::PurePlus => true,
             Model::Generic { fan, .. } => fan,
             _ => false,
+        }
+    }
+
+    /// LED positions, where known. Only measured on a Pure Plus 12 so far
+    /// (2026-11-29: LED 0 at 2 o'clock, numbered clockwise).
+    pub fn ring_layout(self) -> Option<RingLayout> {
+        match self {
+            Model::PurePlus => Some(RingLayout {
+                first_led_oclock: 2,
+                clockwise: true,
+            }),
+            _ => None,
         }
     }
 
@@ -147,6 +169,13 @@ mod tests {
         for s in ["riing", "generic:0", "generic:21", "generic:x", "Pure-Plus"] {
             assert!(s.parse::<Model>().is_err(), "{s}");
         }
+    }
+
+    #[test]
+    fn ring_layout_only_where_measured() {
+        let l = Model::PurePlus.ring_layout().unwrap();
+        assert_eq!((l.first_led_oclock, l.clockwise), (2, true));
+        assert!(Model::RiingPlus.ring_layout().is_none());
     }
 
     #[test]

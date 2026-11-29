@@ -132,8 +132,10 @@ up after about 5 s. The 250 ms timeout only covers waiting for the reply.
 
 ## Open questions (need hardware tests)
 
-1. Does `fe 33` reset fan speeds? (set speed → send init → read speed)
-2. Does `fe 33` reset lighting to off / default?
+1. ~~Does `fe 33` reset fan speeds?~~ No (2026-11-29, design 0003).
+2. ~~Does `fe 33` reset lighting to off / default?~~ No (2026-11-29, design 0003).
+   So lazy init is a safety margin, not a necessity; it stays because it
+   costs nothing.
 3. Does the hub answer correctly when two handles send requests within a
    few ms of each other (riingd + OpenRGB at the same time)?
 4. ~~What does `33 50` (firmware version) return?~~ `33 50 02 00 03` on unit 1 (2026-11-27).

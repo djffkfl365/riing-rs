@@ -112,8 +112,9 @@ pub enum Effect {
     Pulse(Speed, Vec<Rgb>),
     Wave(Speed, Vec<Rgb>),
     PerLed(Vec<Rgb>),
-    /// One color on every LED. Sent [`MAX_LEDS`] times, so it works
-    /// whether the hub reads only the first color or every one.
+    /// One color on every LED. The hub only reads the first color in this
+    /// mode (hardware test, 2026-11-29); we still send it [`MAX_LEDS`]
+    /// times so other hub firmware that reads every LED shows it too.
     Full(Rgb),
 }
 
