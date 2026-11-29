@@ -10,11 +10,13 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::error::{Error, Header, Result};
+use crate::lighting::Effect;
 use crate::transport::{self, Report, Transport, report};
 
 const GET: u8 = 0x33;
 const SET: u8 = 0x32;
 const FAN: u8 = 0x51;
+const LIGHT: u8 = 0x52;
 const FIRMWARE: u8 = 0x50;
 const INIT: [u8; 2] = [0xfe, 0x33];
 /// Status byte (`reply[2]`) of an accepted SET or init.
@@ -177,6 +179,17 @@ impl<T: Transport> Hub<T> {
     pub fn set_fan_speed(&mut self, port: Port, speed: Percent) -> Result<()> {
         let req = [SET, FAN, port.0, FAN_MODE_FIXED, speed.0];
         // The reply (`32 51 fc`) does not echo the port, see design 0002.
+        let reply = self.request(&req, 2)?;
+        check_status(&req, &reply)
+    }
+
+    /// Show `effect` on the LEDs of `port` (design 0003). Not saved on the
+    /// hub: a power cycle brings back the hub's own profile.
+    pub fn set_lighting(&mut self, port: Port, effect: &Effect) -> Result<()> {
+        let (mode, colors) = effect.encode()?;
+        let mut req = vec![SET, LIGHT, port.0, mode];
+        req.extend_from_slice(&colors);
+        // Like `32 51`, the reply (`32 52 fc`) does not echo the port.
         let reply = self.request(&req, 2)?;
         check_status(&req, &reply)
     }
@@ -464,5 +477,37 @@ mod tests {
             sent(&hub),
             [[0x33, 0x51], [0xfe, 0x33], [0xfe, 0x33], [0x33, 0x51]]
         );
+    }
+
+    #[test]
+    fn sets_lighting() {
+        use crate::lighting::{Rgb, Speed};
+        let mut hub = Hub::new(FakeHub::initialized());
+        let red = Rgb::new(0xff, 0, 0);
+        hub.set_lighting(port(2), &Effect::PerLed(vec![red; 9]))
+            .unwrap();
+
+        let req = hub.transport().requests[0];
+        assert_eq!(&req[..7], &[0x32, 0x52, 0x02, 0x18, 0x00, 0xff, 0x00]);
+        assert_eq!(hub.transport().lighting[1], Some(req));
+
+        hub.set_lighting(port(1), &Effect::Spectrum(Speed::Normal))
+            .unwrap();
+        assert_eq!(
+            &hub.transport().requests[1][..5],
+            &[0x32, 0x52, 0x01, 0x06, 0x00]
+        );
+    }
+
+    #[test]
+    fn invalid_lighting_sends_nothing() {
+        use crate::lighting::Rgb;
+        let mut hub = Hub::new(FakeHub::initialized());
+        let err = hub
+            .set_lighting(port(1), &Effect::PerLed(vec![Rgb::OFF; 21]))
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument(_)), "{err:?}");
+        assert!(!err.is_transient());
+        assert!(hub.transport().requests.is_empty());
     }
 }

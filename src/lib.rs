@@ -10,9 +10,11 @@
 //!
 //! Modules are added one at a time; see README for the roadmap.
 
+pub mod device;
 pub mod discovery;
 pub mod error;
 pub mod hidraw;
+pub mod lighting;
 pub mod protocol;
 #[cfg(test)]
 pub(crate) mod sim;

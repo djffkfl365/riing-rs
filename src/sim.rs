@@ -39,6 +39,8 @@ pub struct FakeHub {
     pub init_status: u8,
     /// Answer SETs with this status instead of `fc`.
     pub set_status: u8,
+    /// Last lighting packet per port (index 0 = port 1).
+    pub lighting: [Option<Report>; PORTS],
     /// Every request received, in order.
     pub requests: Vec<Report>,
     pub(crate) queued: VecDeque<Report>,
@@ -58,6 +60,7 @@ impl Default for FakeHub {
             drop_reply_to: Vec::new(),
             init_status: 0xfc,
             set_status: 0xfc,
+            lighting: [None; PORTS],
             requests: Vec::new(),
             queued: VecDeque::new(),
         }
@@ -111,6 +114,12 @@ impl FakeHub {
                     self.speeds[i] = req[4];
                 }
                 Some(report(&[0x32, 0x51, self.set_status]))
+            }
+            (0x32, 0x52, Some(i)) => {
+                if self.set_status == 0xfc {
+                    self.lighting[i] = Some(*req);
+                }
+                Some(report(&[0x32, 0x52, self.set_status]))
             }
             // Unknown command or bad argument: real hub behavior unknown
             // (Hub never sends these), stay silent.
