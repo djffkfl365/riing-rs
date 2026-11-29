@@ -21,7 +21,7 @@ use crate::lighting::Effect;
 use crate::protocol::{Hub, Percent, Port};
 use crate::transport::Transport;
 
-use super::config::{FanMode, FanOwner, HubConfig};
+use super::config::{FanMode, FanOwner, HubConfig, LightingOwner};
 use super::log;
 
 /// How often a missing or busy hub is looked for again.
@@ -129,6 +129,10 @@ impl FanState {
     }
 }
 
+/// Consecutive failed hub operations (other than a disconnect) after which
+/// the device is dropped and opened again, in case the handle is wedged.
+const MAX_FAILURES: u32 = 3;
+
 struct Worker<C: Connect> {
     config: HubConfig,
     connector: C,
@@ -137,18 +141,45 @@ struct Worker<C: Connect> {
     lights: BTreeMap<Port, (Effect, bool)>,
     next_connect: Instant,
     retry: Duration,
-    /// Last connection problem, to log it once instead of every retry.
+    /// Last problem, to log it once instead of every tick.
     last_problem: Option<String>,
+    failures: u32,
+    /// `Hub::init_count` last seen; a rise means the hub was reset.
+    seen_inits: u64,
 }
 
-pub fn spawn<C: Connect>(config: HubConfig, connector: C) -> (WorkerHandle, JoinHandle<()>) {
-    spawn_with_retry(config, connector, RETRY)
+/// Tells the main thread when a worker dies from a panic, so riingd can
+/// stop instead of running with a frozen hub (docs/design/0005).
+struct DeathNotice {
+    unit: u8,
+    tx: Option<Sender<String>>,
+}
+
+impl Drop for DeathNotice {
+    fn drop(&mut self) {
+        if thread::panicking()
+            && let Some(tx) = &self.tx
+        {
+            let _ = tx.send(format!("hub {} worker crashed", self.unit));
+        }
+    }
+}
+
+/// Start the worker for one hub. `death` receives a message if the
+/// worker thread panics.
+pub fn spawn<C: Connect>(
+    config: HubConfig,
+    connector: C,
+    death: Option<Sender<String>>,
+) -> (WorkerHandle, JoinHandle<()>) {
+    spawn_with_retry(config, connector, RETRY, death)
 }
 
 fn spawn_with_retry<C: Connect>(
     config: HubConfig,
     connector: C,
     retry: Duration,
+    death: Option<Sender<String>>,
 ) -> (WorkerHandle, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel();
     let unit = config.unit;
@@ -177,10 +208,15 @@ fn spawn_with_retry<C: Connect>(
         next_connect: Instant::now(),
         retry,
         last_problem: None,
+        failures: 0,
+        seen_inits: 0,
     };
     let join = thread::Builder::new()
         .name(format!("hub{unit}"))
-        .spawn(move || worker.run(rx))
+        .spawn(move || {
+            let _notice = DeathNotice { unit, tx: death };
+            worker.run(rx);
+        })
         .expect("spawning a thread");
     (WorkerHandle { unit, tx }, join)
 }
@@ -193,20 +229,28 @@ impl<C: Connect> Worker<C> {
     fn run(mut self, rx: Receiver<Msg>) {
         self.sync();
         loop {
-            let msg = if self.hub.is_some() {
+            let first = if self.hub.is_some() {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
                 rx.recv_timeout(self.next_connect.saturating_duration_since(Instant::now()))
             };
-            match msg {
-                Ok(Msg::Shutdown(speed, done)) => {
+            let mut next = match first {
+                Ok(msg) => Some(msg),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            // Connect first if a retry is due, so requests below see the hub.
+            self.connect_if_due();
+            // Handle everything already queued before touching the hub
+            // again: a slow hub must not build up a backlog of speeds.
+            while let Some(msg) = next {
+                if let Msg::Shutdown(speed, done) = msg {
                     self.shutdown(speed);
                     let _ = done.send(());
                     return;
                 }
-                Ok(msg) => self.handle(msg),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+                self.handle(msg);
+                next = rx.try_recv().ok();
             }
             self.sync();
         }
@@ -234,30 +278,56 @@ impl<C: Connect> Worker<C> {
                 let _ = reply.send(report);
             }
             Msg::Light(ports, effect, reply) => {
-                for &p in &ports {
-                    self.lights.insert(p, (effect.clone(), false));
-                }
-                self.sync();
-                let report = ports
-                    .iter()
-                    .map(|&p| {
-                        let applied = self.lights.get(&p).is_some_and(|(_, a)| *a);
-                        (
-                            p,
-                            if applied {
-                                Ok(())
-                            } else {
-                                Err(self.not_applied())
-                            },
-                        )
-                    })
-                    .collect();
+                let report = if self.config.lighting == LightingOwner::Riingd {
+                    // riingd owns lighting: this becomes the wanted state.
+                    for &p in &ports {
+                        self.lights.insert(p, (effect.clone(), false));
+                    }
+                    self.sync();
+                    ports
+                        .iter()
+                        .map(|&p| {
+                            let applied = self.lights.get(&p).is_some_and(|(_, a)| *a);
+                            (
+                                p,
+                                if applied {
+                                    Ok(())
+                                } else {
+                                    Err(self.not_applied())
+                                },
+                            )
+                        })
+                        .collect()
+                } else {
+                    // Someone else (or nobody) owns lighting: apply once, do
+                    // not re-apply after a reconnect (design 0001).
+                    ports
+                        .iter()
+                        .map(|&p| (p, self.light_once(p, &effect)))
+                        .collect()
+                };
                 let _ = reply.send(report);
             }
             Msg::Status(reply) => {
+                // Show the hub after what was asked before this request.
+                self.sync();
                 let _ = reply.send(self.status());
             }
             Msg::Shutdown(..) => unreachable!("handled in run"),
+        }
+    }
+
+    fn light_once(&mut self, port: Port, effect: &Effect) -> Result<(), String> {
+        let unit = self.unit();
+        let Some((_, hub)) = &mut self.hub else {
+            return Err(format!("hub {unit} not connected"));
+        };
+        match hub.set_lighting(port, effect) {
+            Ok(()) => {
+                self.succeeded();
+                Ok(())
+            }
+            Err(e) => Err(self.failed(e)),
         }
     }
 
@@ -295,25 +365,52 @@ impl<C: Connect> Worker<C> {
                 fans,
             })
         })();
-        result.map_err(|e| self.failed(e))
+        match result {
+            Ok(s) => {
+                self.succeeded();
+                Ok(s)
+            }
+            Err(e) => Err(self.failed(e)),
+        }
     }
 
-    /// Note an error from the hub. A disconnect drops the device.
+    fn succeeded(&mut self) {
+        self.failures = 0;
+        if self.last_problem.take().is_some() {
+            log::info(format!("hub {}: working again", self.unit()));
+        }
+        // A re-init means the hub was reset (power blip, firmware): it may
+        // have forgotten what we set, so send everything again.
+        if let Some((_, hub)) = &self.hub {
+            let inits = hub.init_count();
+            if inits > self.seen_inits {
+                self.seen_inits = inits;
+                self.forget_applied();
+            }
+        }
+    }
+
+    /// Note an error from the hub. A disconnect, or several failures in a
+    /// row, drop the device so it is opened again.
     fn failed(&mut self, e: Error) -> String {
         let msg = format!("hub {}: {e}", self.unit());
-        if matches!(e, Error::Disconnected(_)) {
-            log::warn(format!("{msg}; waiting for it to come back"));
+        self.failures += 1;
+        let drop_it = matches!(e, Error::Disconnected(_)) || self.failures >= MAX_FAILURES;
+        if self.last_problem.as_ref() != Some(&msg) {
+            log::warn(if drop_it {
+                format!("{msg}; reconnecting")
+            } else {
+                msg.clone()
+            });
+        }
+        if drop_it {
             self.disconnected();
-        } else {
-            log::warn(&msg);
         }
         self.last_problem = Some(msg.clone());
         msg
     }
 
-    fn disconnected(&mut self) {
-        self.hub = None;
-        self.next_connect = Instant::now() + self.retry;
+    fn forget_applied(&mut self) {
         for f in self.fans.values_mut() {
             f.applied = None;
         }
@@ -322,47 +419,75 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// Connect if needed and make the hub match the wanted state.
-    fn sync(&mut self) {
+    fn disconnected(&mut self) {
+        self.hub = None;
+        self.failures = 0;
+        self.next_connect = Instant::now() + self.retry;
+        self.forget_applied();
+    }
+
+    fn connect_if_due(&mut self) {
         if self.hub.is_none() && Instant::now() >= self.next_connect {
             self.connect();
         }
-        if self.hub.is_none() {
-            return;
+    }
+
+    /// Connect if needed and make the hub match the wanted state.
+    fn sync(&mut self) {
+        self.connect_if_due();
+        // A re-init found in `succeeded` asks for another round; two rounds
+        // are always enough (the second one does not init again).
+        for _ in 0..2 {
+            if self.hub.is_none() || !self.apply_pending() {
+                return;
+            }
         }
+    }
+
+    /// Send what differs from the wanted state. Returns true if another
+    /// round is needed (the hub was re-initialized meanwhile).
+    fn apply_pending(&mut self) -> bool {
         let pending: Vec<(Port, Percent)> = self
             .fans
             .iter()
             .filter_map(|(&p, f)| f.wanted().filter(|&w| f.applied != Some(w)).map(|w| (p, w)))
             .collect();
-        for (port, speed) in pending {
-            let Some((_, hub)) = &mut self.hub else {
-                return;
-            };
-            match hub.set_fan_speed(port, speed) {
-                Ok(()) => self.fans.get_mut(&port).expect("listed").applied = Some(speed),
-                Err(e) => {
-                    self.failed(e);
-                }
-            }
-        }
-        let pending: Vec<(Port, Effect)> = self
+        let lights: Vec<(Port, Effect)> = self
             .lights
             .iter()
             .filter(|(_, (_, applied))| !applied)
             .map(|(&p, (e, _))| (p, e.clone()))
             .collect();
-        for (port, effect) in pending {
+        let inits_before = self.seen_inits;
+        for (port, speed) in pending {
             let Some((_, hub)) = &mut self.hub else {
-                return;
+                return false;
             };
-            match hub.set_lighting(port, &effect) {
-                Ok(()) => self.lights.get_mut(&port).expect("listed").1 = true,
+            match hub.set_fan_speed(port, speed) {
+                Ok(()) => {
+                    self.fans.get_mut(&port).expect("listed").applied = Some(speed);
+                    self.succeeded();
+                }
                 Err(e) => {
                     self.failed(e);
                 }
             }
         }
+        for (port, effect) in lights {
+            let Some((_, hub)) = &mut self.hub else {
+                return false;
+            };
+            match hub.set_lighting(port, &effect) {
+                Ok(()) => {
+                    self.lights.get_mut(&port).expect("listed").1 = true;
+                    self.succeeded();
+                }
+                Err(e) => {
+                    self.failed(e);
+                }
+            }
+        }
+        self.seen_inits != inits_before
     }
 
     fn connect(&mut self) {
@@ -375,6 +500,8 @@ impl<C: Connect> Worker<C> {
                     info.devnode.display()
                 ));
                 self.hub = Some((info, Hub::new(dev)));
+                self.seen_inits = 0;
+                self.failures = 0;
                 self.last_problem = None;
                 return;
             }
@@ -394,17 +521,20 @@ impl<C: Connect> Worker<C> {
 
     fn shutdown(&mut self, speed: Option<Percent>) {
         let Some(speed) = speed else { return };
+        if self.hub.is_none() {
+            // Do not wait for the retry timer: the hub may well be there.
+            self.connect();
+        }
+        let unit = self.unit();
         let Some((_, hub)) = &mut self.hub else {
+            log::warn(format!("hub {unit}: not connected, exit speed not set"));
             return;
         };
         for (&port, f) in &self.fans {
             if f.owned
                 && let Err(e) = hub.set_fan_speed(port, speed)
             {
-                log::warn(format!(
-                    "hub {} port {port}: exit speed not set: {e}",
-                    self.config.unit
-                ));
+                log::warn(format!("hub {unit} port {port}: exit speed not set: {e}"));
             }
         }
     }
@@ -413,7 +543,7 @@ impl<C: Connect> Worker<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::config::{LightingOwner, PortConfig};
+    use crate::daemon::config::PortConfig;
     use crate::device::Model;
     use crate::lighting::Rgb;
     use crate::sim::{FakeHub, SharedHub};
@@ -444,8 +574,14 @@ mod tests {
 
     const TEST_RETRY: Duration = Duration::from_millis(20);
 
-    fn wait_retry() {
-        thread::sleep(TEST_RETRY * 3);
+    /// Wait until the worker has (re)connected, polling instead of
+    /// sleeping a fixed time so a loaded machine does not fail the test.
+    fn wait_connected(h: &WorkerHandle) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.status().is_err() {
+            assert!(Instant::now() < deadline, "worker did not connect");
+            thread::sleep(TEST_RETRY);
+        }
     }
 
     fn port(n: u8) -> Port {
@@ -486,6 +622,7 @@ mod tests {
                 present: flag.clone(),
             },
             TEST_RETRY,
+            None,
         );
         (h, j, hub, flag)
     }
@@ -544,6 +681,7 @@ mod tests {
                 present: Arc::new(Mutex::new(true)),
             },
             TEST_RETRY,
+            None,
         );
         let r = h.set_manual(vec![port(1)], Some(pct(90)));
         assert!(r[0].1.as_ref().unwrap_err().contains("not managed"));
@@ -573,8 +711,7 @@ mod tests {
 
         // Plugged back in: the next retry reconnects and re-applies.
         *present.lock().unwrap() = true;
-        wait_retry();
-        h.status().expect("reconnected");
+        wait_connected(&h);
         let fake = hub.lock();
         assert_eq!(&fake.speeds[..2], &[45, 70]);
         assert!(fake.lighting[0].is_some());
@@ -592,8 +729,7 @@ mod tests {
         assert!(hub.lock().requests.is_empty());
 
         *present.lock().unwrap() = true;
-        wait_retry();
-        h.status().expect("connected");
+        wait_connected(&h);
         assert!(hub.lock().lighting[2].is_some());
         h.shutdown(None);
         j.join().unwrap();
@@ -609,5 +745,106 @@ mod tests {
         j.join().unwrap();
         let fake = hub.lock();
         assert_eq!(&fake.speeds[..3], &[100, 100, 60]); // port 3 not configured
+    }
+
+    #[test]
+    fn wedged_hub_is_reopened() {
+        let (h, j, hub, _) = start(true);
+        settle(&h);
+        hub.lock().drop_replies = u32::MAX; // every reply lost from now on
+        for _ in 0..MAX_FAILURES {
+            let _ = h.status();
+        }
+        // Dropped after MAX_FAILURES timeouts in a row.
+        assert!(h.status().unwrap_err().contains("not connected"));
+        hub.lock().drop_replies = 0;
+        wait_connected(&h);
+        h.shutdown(None);
+        j.join().unwrap();
+    }
+
+    #[test]
+    fn hub_reset_without_unplug_resends_everything() {
+        let (h, j, hub, _) = start(true);
+        h.set_auto(port(1), pct(45));
+        h.set_auto(port(2), pct(45));
+        settle(&h);
+        {
+            // Power blip: the hub is back to its own profile, same handle.
+            let mut fake = hub.lock();
+            fake.initialized = false;
+            fake.speeds = [60; 5];
+            fake.lighting = [None; 5];
+        }
+        h.set_auto(port(1), pct(50)); // next send meets `33 fe`, re-inits
+        settle(&h);
+        let fake = hub.lock();
+        assert_eq!(&fake.speeds[..2], &[50, 45]);
+        assert!(fake.lighting[0].is_some());
+        drop(fake);
+        h.shutdown(None);
+        j.join().unwrap();
+    }
+
+    #[test]
+    fn foreign_lighting_is_applied_once_not_kept() {
+        let hub = SharedHub::new(FakeHub::default());
+        let mut cfg = config(FanOwner::Riingd);
+        cfg.lighting = LightingOwner::External;
+        for p in cfg.ports.values_mut() {
+            p.light = None;
+        }
+        let present = Arc::new(Mutex::new(true));
+        let (h, j) = spawn_with_retry(
+            cfg,
+            FakeConnector {
+                hub: hub.clone(),
+                present: present.clone(),
+            },
+            TEST_RETRY,
+            None,
+        );
+        settle(&h);
+        assert!(
+            h.set_light(vec![port(1)], Effect::Full(Rgb::OFF))[0]
+                .1
+                .is_ok()
+        );
+        assert!(hub.lock().lighting[0].is_some());
+
+        // After a reconnect it is not sent again: OpenRGB owns lighting.
+        hub.lock().unplugged = true;
+        let _ = h.status();
+        hub.lock().lighting = [None; 5];
+        wait_connected(&h);
+        assert!(hub.lock().lighting[0].is_none());
+        h.shutdown(None);
+        j.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_connects_if_needed() {
+        let (h, j, hub, present) = start(false);
+        settle(&h);
+        h.set_auto(port(1), pct(40));
+        *present.lock().unwrap() = true; // there now, retry timer not due
+        h.shutdown(Some(pct(100)));
+        j.join().unwrap();
+        assert_eq!(hub.lock().speeds[0], 100);
+    }
+
+    #[test]
+    fn panic_in_worker_is_reported() {
+        struct Boom;
+        impl Connect for Boom {
+            type T = SharedHub;
+            fn connect(&mut self) -> crate::Result<Option<(HubInfo, SharedHub)>> {
+                panic!("test panic");
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let (_h, j) = spawn_with_retry(config(FanOwner::Riingd), Boom, TEST_RETRY, Some(tx));
+        assert!(j.join().is_err());
+        assert!(rx.recv().unwrap().contains("crashed"));
     }
 }

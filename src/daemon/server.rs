@@ -4,11 +4,11 @@
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ipc::{FanSpeed, HubReport, PortReport, Request, Response};
 use crate::lighting::MAX_LEDS;
@@ -18,9 +18,10 @@ use super::config::Config;
 use super::log;
 use super::worker::WorkerHandle;
 
-/// A client that sends nothing for this long is dropped, so one stuck
-/// client cannot block the others for good.
-const CLIENT_IDLE: Duration = Duration::from_secs(30);
+/// Total time a client gets to send its requests. riingctl sends one and
+/// is done in milliseconds; this only stops a stuck or slow client from
+/// holding the (single) socket thread.
+const CLIENT_BUDGET: Duration = Duration::from_secs(10);
 /// Longest request line accepted.
 const MAX_LINE: u64 = 64 * 1024;
 
@@ -33,8 +34,15 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
             "another process answers on it: is riingd already running?",
         ));
     }
-    match fs::remove_file(path) {
-        Ok(()) => {}
+    match fs::symlink_metadata(path) {
+        // A socket left behind by a riingd that died.
+        Ok(m) if m.file_type().is_socket() => fs::remove_file(path)?,
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "exists and is not a socket; not removing it",
+            ));
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
@@ -52,7 +60,7 @@ pub fn spawn(listener: UnixListener, config: Config, workers: Vec<WorkerHandle>)
             for stream in listener.incoming() {
                 match stream {
                     Ok(s) => {
-                        if let Err(e) = serve_client(s, &config, &workers) {
+                        if let Err(e) = serve_client(s, &config, &workers, CLIENT_BUDGET) {
                             log::warn(format!("socket client: {e}"));
                         }
                     }
@@ -63,11 +71,34 @@ pub fn spawn(listener: UnixListener, config: Config, workers: Vec<WorkerHandle>)
         .expect("spawning a thread");
 }
 
-fn serve_client(stream: UnixStream, config: &Config, workers: &[WorkerHandle]) -> io::Result<()> {
-    stream.set_read_timeout(Some(CLIENT_IDLE))?;
-    stream.set_write_timeout(Some(CLIENT_IDLE))?;
+/// A reader that fails once `until` has passed, however slowly the bytes
+/// trickle in (a plain read timeout restarts with every byte).
+struct Deadline {
+    stream: UnixStream,
+    until: Instant,
+}
+
+impl Read for Deadline {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
+fn serve_client(
+    stream: UnixStream,
+    config: &Config,
+    workers: &[WorkerHandle],
+    budget: Duration,
+) -> io::Result<()> {
+    stream.set_write_timeout(Some(budget))?;
     let mut writer = stream.try_clone()?;
-    let mut reader = BufReader::new(stream).take(MAX_LINE);
+    let until = Instant::now() + budget;
+    let mut reader = BufReader::new(Deadline { stream, until }).take(MAX_LINE);
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
@@ -133,7 +164,28 @@ fn ok_ports(report: Vec<(Port, Result<(), String>)>) -> Response {
     }
 }
 
+fn dedup(mut ports: Vec<Port>) -> Vec<Port> {
+    ports.sort();
+    ports.dedup();
+    ports
+}
+
 pub fn handle(req: Request, config: &Config, workers: &[WorkerHandle]) -> Response {
+    let req = match req {
+        // Each port at most once: a request listing port 1 a thousand
+        // times must not keep the hub busy for minutes.
+        Request::Fan { hub, ports, speed } => Request::Fan {
+            hub,
+            ports: dedup(ports),
+            speed,
+        },
+        Request::Light { hub, ports, effect } => Request::Light {
+            hub,
+            ports: dedup(ports),
+            effect,
+        },
+        other => other,
+    };
     match req {
         Request::Status { hub } => {
             let chosen: Vec<&WorkerHandle> = match hub {
@@ -236,7 +288,7 @@ unit = 1
         let path = dir.path().join("riingd.sock");
         let config = Config::from_toml(CONFIG).unwrap();
         let hub = SharedHub::new(FakeHub::default());
-        let (w, _join) = worker::spawn(config.hubs[0].clone(), Always(hub.clone()));
+        let (w, _join) = worker::spawn(config.hubs[0].clone(), Always(hub.clone()), None);
         w.set_auto(Port::new(1).unwrap(), Percent::new(40).unwrap());
 
         let listener = bind(&path).unwrap();
@@ -291,6 +343,36 @@ unit = 1
         let r: Response = serde_json::from_str(&line).unwrap();
         assert!(!r.ok);
         assert!(r.error.unwrap().contains("bad request"));
+    }
+
+    #[test]
+    fn regular_file_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("riingd.toml");
+        fs::write(&path, "important").unwrap();
+        assert!(bind(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "important");
+    }
+
+    #[test]
+    fn slow_client_is_dropped_after_its_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        let listener = bind(&path).unwrap();
+        let client = UnixStream::connect(&path).unwrap();
+        let (server_side, _) = listener.accept().unwrap();
+        let start = Instant::now();
+        // The client never sends a newline: serve_client must give up.
+        let mut c = client.try_clone().unwrap();
+        c.write_all(b"{").unwrap();
+        let budget = Duration::from_millis(200);
+        serve_client(server_side, &Config::from_toml("").unwrap(), &[], budget).unwrap();
+        assert!(start.elapsed() < budget + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn duplicate_ports_are_handled_once() {
+        assert_eq!(dedup(vec![Port::new(2).unwrap(); 1000]).len(), 1);
     }
 
     #[test]
