@@ -7,6 +7,8 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,8 +22,12 @@ use super::worker::WorkerHandle;
 
 /// Total time a client gets to send its requests. riingctl sends one and
 /// is done in milliseconds; this only stops a stuck or slow client from
-/// holding the (single) socket thread.
+/// holding its thread forever.
 const CLIENT_BUDGET: Duration = Duration::from_secs(10);
+/// Clients served at the same time. One that connects and sends nothing
+/// must not block riingctl or a status bar, so each gets its own thread;
+/// beyond this many, new ones are told to try again.
+const MAX_CLIENTS: usize = 8;
 /// Longest request line accepted.
 const MAX_LINE: u64 = 64 * 1024;
 
@@ -47,28 +53,67 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
         Err(e) => return Err(e),
     }
     let listener = UnixListener::bind(path)?;
-    // Owner and group (set by systemd / the udev group, step 7).
+    // Owner and group come from the systemd unit (riing:riing).
     fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
     Ok(listener)
 }
 
-/// Serve clients one at a time, forever, on a background thread.
+/// Accept clients forever on a background thread, each served on its own
+/// thread (at most `MAX_CLIENTS` (8) at once).
 pub fn spawn(listener: UnixListener, config: Config, workers: Vec<WorkerHandle>) {
+    let shared = Arc::new((config, workers));
+    let active = Arc::new(AtomicUsize::new(0));
     thread::Builder::new()
         .name("socket".into())
         .spawn(move || {
             for stream in listener.incoming() {
-                match stream {
-                    Ok(s) => {
-                        if let Err(e) = serve_client(s, &config, &workers, CLIENT_BUDGET) {
-                            log::warn(format!("socket client: {e}"));
-                        }
+                let s = match stream {
+                    Ok(s) => s,
+                    Err(e) => {
+                        log::warn(format!("socket accept: {e}"));
+                        continue;
                     }
-                    Err(e) => log::warn(format!("socket accept: {e}")),
+                };
+                if active.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
+                    let _ = reply(&s, &Response::error("riingd is busy, try again"));
+                    continue;
+                }
+                let shared = Arc::clone(&shared);
+                let active = Arc::clone(&active);
+                let spawned =
+                    thread::Builder::new()
+                        .name("socket client".into())
+                        .spawn(move || {
+                            let _done = Done(active);
+                            let (config, workers) = &*shared;
+                            if let Err(e) = serve_client(s, config, workers, CLIENT_BUDGET) {
+                                log::warn(format!("socket client: {e}"));
+                            }
+                        });
+                if let Err(e) = spawned {
+                    // The closure (and its Done) was dropped: count is back.
+                    log::warn(format!("socket client thread: {e}"));
                 }
             }
         })
         .expect("spawning a thread");
+}
+
+/// Counts a client thread as finished, even if it panics.
+struct Done(Arc<AtomicUsize>);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn reply(mut w: &UnixStream, response: &Response) -> io::Result<()> {
+    let mut out = serde_json::to_string(response).expect("responses always serialize");
+    out.push('\n');
+    w.write_all(out.as_bytes())
 }
 
 /// A reader that fails once `until` has passed, however slowly the bytes
@@ -96,7 +141,7 @@ fn serve_client(
     budget: Duration,
 ) -> io::Result<()> {
     stream.set_write_timeout(Some(budget))?;
-    let mut writer = stream.try_clone()?;
+    let writer = stream.try_clone()?;
     let until = Instant::now() + budget;
     let mut reader = BufReader::new(Deadline { stream, until }).take(MAX_LINE);
     loop {
@@ -115,21 +160,18 @@ fn serve_client(
             Err(e) => return Err(e),
         }
         if !line.ends_with('\n') {
-            // Hit MAX_LINE (or EOF mid-line): not a request we can parse.
-            let mut out =
-                serde_json::to_string(&Response::error("request too long")).expect("serializes");
-            out.push('\n');
-            writer.write_all(out.as_bytes())?;
-            return Ok(());
+            // Hit MAX_LINE, or EOF before the newline.
+            return reply(
+                &writer,
+                &Response::error("request too long or not ended by a newline"),
+            );
         }
         reader.set_limit(MAX_LINE);
         let response = match serde_json::from_str::<Request>(&line) {
             Ok(req) => handle(req, config, workers),
             Err(e) => Response::error(format!("bad request: {e}")),
         };
-        let mut out = serde_json::to_string(&response).expect("responses always serialize");
-        out.push('\n');
-        writer.write_all(out.as_bytes())?;
+        reply(&writer, &response)?;
     }
 }
 
@@ -296,8 +338,12 @@ unit = 1
         // A second riingd must not steal the socket.
         assert!(bind(&path).is_err());
 
+        // A client that connects and says nothing does not block others.
+        let _idle = UnixStream::connect(&path).unwrap();
         let mut c = Client::connect(&path).unwrap().expect("listening");
+        let started = Instant::now();
         let hubs = c.status(None).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!(hubs[0].status.as_ref().unwrap().fans[0].speed.get(), 40);
 
         let p1 = Port::new(1).unwrap();
@@ -307,6 +353,20 @@ unit = 1
         let res = c.set_fan(None, &[p1], None);
         assert!(res[0].1.is_ok());
         assert_eq!(hub.lock().speeds[0], 40);
+
+        // "auto" on a port without a curve keeps the override.
+        let p2 = Port::new(2).unwrap();
+        assert!(c.set_fan(None, &[p2], Percent::new(70))[0].1.is_ok());
+        let res = c.set_fan(None, &[p2], None);
+        assert!(
+            res[0]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .to_string()
+                .contains("no curve")
+        );
+        assert_eq!(hub.lock().speeds[1], 70);
 
         // Errors come back as messages.
         assert!(

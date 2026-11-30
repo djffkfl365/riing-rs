@@ -267,13 +267,33 @@ impl<C: Connect> Worker<C> {
                     );
                     ports.iter().map(|&p| (p, Err(e.clone()))).collect()
                 } else {
+                    // "auto" on a port with no curve or fixed speed would
+                    // leave the fan at the override with nothing watching
+                    // it: refuse, keep the override.
+                    let mut refused = BTreeMap::new();
                     for &p in &ports {
                         let f = self.fans.entry(p).or_default();
+                        if speed.is_none() && f.auto.is_none() && f.manual.is_some() {
+                            refused.insert(
+                                p,
+                                format!(
+                                    "port {p} has no curve or fixed speed in the config; \
+                                     set a speed instead"
+                                ),
+                            );
+                            continue;
+                        }
                         f.manual = speed;
                         f.owned |= speed.is_some();
                     }
                     self.sync();
-                    ports.iter().map(|&p| (p, self.fan_result(p))).collect()
+                    ports
+                        .iter()
+                        .map(|&p| match refused.remove(&p) {
+                            Some(e) => (p, Err(e)),
+                            None => (p, self.fan_result(p)),
+                        })
+                        .collect()
                 };
                 let _ = reply.send(report);
             }
