@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- CONTRIBUTING.md, issue forms (device support, bug) and a PR template
+  with a hardware test checklist.
+- README: known limitations, which hardware is tested.
+
 ## [0.1.1] - 2026-11-30
 
 ### Added

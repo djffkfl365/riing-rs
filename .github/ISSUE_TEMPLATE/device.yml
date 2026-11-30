@@ -1,0 +1,53 @@
+name: Device support
+description: A Thermaltake controller or fan that riing does not know (or has not tested).
+labels: ["device"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The maintainer only has a TT RGB Plus G3 hub (`264a:1fa5`) with Pure
+        Plus 12 fans. Support for anything else is added together with
+        someone who owns it: you give the details below and test, we write
+        the code. Please fill in everything you can.
+  - type: input
+    id: device
+    attributes:
+      label: Controller and fan models
+      placeholder: "e.g. Riing Trio 12 RGB, 3-pack with its own controller"
+    validations:
+      required: true
+  - type: textarea
+    id: lsusb
+    attributes:
+      label: "`lsusb | grep -i 264a` (or all of `lsusb` if nothing shows)"
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: "`riingctl status` and `riingctl --version`"
+      description: Run with sudo if you have not installed the udev rule. Paste the error if it fails.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: capture
+    attributes:
+      label: USB capture from Thermaltake's software (optional, very helpful)
+      description: |
+        Wireshark + USBPcap on Windows while TT RGB Plus changes a fan speed
+        and a color. Say what you changed when.
+        USBPcap records the whole USB bus by default, keyboard included:
+        capture only the Thermaltake controller (or filter on its address),
+        check the file, then zip it and attach the .zip.
+  - type: dropdown
+    id: test
+    attributes:
+      label: Can you test changes on this hardware?
+      options:
+        - Yes, I can build from a branch and run test commands
+        - Yes, but only with a prebuilt .deb/.rpm
+        - No
+    validations:
+      required: true

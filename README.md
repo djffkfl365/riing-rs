@@ -27,9 +27,14 @@ by Max Chesterfield. Not affiliated with or endorsed by Thermaltake.
 
 | Device | USB ID | Status |
 | --- | --- | --- |
-| TT RGB Plus hub (G3) | `264a:1fa5` + (unit − 1) | in progress (tested: unit 1) |
-| Riing Plus fan (12 LEDs) | via hub | supported (`riing-plus`), untested |
+| TT RGB Plus hub (G3) | `264a:1fa5` + (unit − 1) | tested (unit 1) |
 | Pure Plus 12 RGB fan (9 LEDs) | via hub | tested: fan + lighting, LED 0 at 2 o'clock, clockwise |
+| Riing Plus, Floe Riing, Pacific, Lumi Plus | via hub | supported (`riingctl models`), untested |
+| Riing Trio / Quad controllers, TT Sync, PSUs, LCD coolers | own USB IDs | not supported |
+
+The maintainer only owns the tested hardware above. If you have
+something else, see [CONTRIBUTING.md](CONTRIBUTING.md): support is added
+together with owners who can test it.
 
 ## Usage
 
@@ -139,6 +144,18 @@ Colors are G, R, B; at most 20 per packet. FULL mode (`19`) uses only the
 first color. Init does not reset fan speed or lighting. Details:
 [docs/design/0003](docs/design/0003-lighting-and-devices.md).
 
+## Known limitations
+
+- **Suspend / resume**: the hub resets on resume, but riingd only talks
+  to it when a speed changes. Until then fans and lighting may stay on
+  the hub's defaults (same as upstream #20). Workaround:
+  `sudo systemctl restart riingd` after resume.
+- riingd trusts the hub's acknowledgement and does not read speeds back
+  to check them.
+- No animated effects of our own (only the hub's built-in ones), no
+  `riingd reload` (restart instead).
+- x86_64 only in releases; other architectures build from source.
+
 ## Roadmap
 
 1. [x] Project skeleton
@@ -148,6 +165,9 @@ first color. Init does not reset fan speed or lighting. Details:
 5. [x] `riingctl` CLI
 6. [x] `riingd` daemon + TOML config + fan curves
 7. [x] udev rule, systemd unit, packaging
+
+Next: suspend/resume and speed read-back (above), then devices that
+contributors can test.
 
 ## Contributors
 

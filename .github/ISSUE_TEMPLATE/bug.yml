@@ -1,0 +1,33 @@
+name: Bug
+description: riingctl or riingd does something wrong.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "riingctl fan 1 50, then ..."
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: "`riingctl --version`, distribution, how you installed (deb / rpm / tarball / source)"
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: "`riingctl status`"
+      render: text
+  - type: textarea
+    id: journal
+    attributes:
+      label: "If riingd is involved: `journalctl -u riingd -b` and /etc/riing/riingd.toml"
+      render: text
