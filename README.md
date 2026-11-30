@@ -1,4 +1,4 @@
-# riing
+# riing: Thermaltake RGB fan controller for Linux
 
 > [!IMPORTANT]
 > **This project is fully vibe coded.** Every line of code and
