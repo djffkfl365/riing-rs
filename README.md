@@ -134,6 +134,13 @@ first color. Init does not reset fan speed or lighting. Details:
 6. [x] `riingd` daemon + TOML config + fan curves
 7. [x] udev rule, systemd unit, packaging
 
+## Contributors
+
+- izuku ([@djffkfl365](https://github.com/djffkfl365)): maintainer, design
+  decisions, review, hardware testing
+- Claude (Anthropic), through Claude Code: code and documentation. Every
+  commit carries a `Co-Authored-By: Claude` line.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE). Upstream code is
