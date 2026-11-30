@@ -51,9 +51,9 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let controller = match load(&cli) {
         Ok(c) => c,
-        Err(e) => {
+        Err((code, e)) => {
             eprintln!("riingd: error: {e}");
-            return ExitCode::from(EXIT_CONFIG);
+            return code;
         }
     };
     match run(cli, controller) {
@@ -65,18 +65,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn load(cli: &Cli) -> Result<Controller, String> {
+/// The config, ready to run. Errors in the file itself exit with
+/// [`EXIT_CONFIG`]; a sensor that is not there (yet) exits 1, so systemd
+/// tries again: at boot the sensor driver may simply not be loaded yet.
+fn load(cli: &Cli) -> Result<Controller, (ExitCode, String)> {
+    let path = cli.config.display();
+    let bad = |e: String| (ExitCode::from(EXIT_CONFIG), e);
     let text = fs::read_to_string(&cli.config).map_err(|e| {
-        format!(
-            "cannot read {}: {e} (example: docs/riingd.example.toml)",
-            cli.config.display()
-        )
+        bad(format!(
+            "cannot read {path}: {e} (example: docs/riingd.example.toml)"
+        ))
     })?;
-    let config = Config::from_toml(&text).map_err(|e| format!("{}: {e}", cli.config.display()))?;
+    let config = Config::from_toml(&text).map_err(|e| bad(format!("{path}: {e}")))?;
     if config.hubs.is_empty() {
-        return Err(format!("{}: no [[hub]] configured", cli.config.display()));
+        return Err(bad(format!("{path}: no [[hub]] configured")));
     }
-    Controller::new(config, &cli.hwmon).map_err(|e| format!("{}: {e}", cli.config.display()))
+    Controller::new(config, &cli.hwmon).map_err(|e| (ExitCode::FAILURE, format!("{path}: {e}")))
 }
 
 fn run(cli: Cli, mut controller: Controller) -> Result<(), String> {

@@ -6,8 +6,9 @@ Status: **implemented** (step 7).
 
 `make install` puts everything in place so that:
 
-- `riingctl` works without sudo for users in the `riing` group (and for
-  the user sitting at the machine),
+- `riingctl` works without sudo for users in the `riing` group (the
+  user sitting at the machine also gets the hub directly, but only while
+  riingd is not running),
 - `riingd` runs as a systemd service, not as root, restarts after a
   crash, and does not restart forever on a broken config,
 - the stale root-owned socket from step 6 testing cannot happen anymore.
@@ -24,7 +25,7 @@ under `/usr/share` where systemd never looks.
 | `target/release/riingctl`, `riingd` | `$(BINDIR)` | binaries |
 | `contrib/60-riing.rules` | `$(UDEVDIR)/rules.d/` | hidraw access |
 | `contrib/riing.sysusers` | `$(SYSUSERSDIR)/riing.conf` | `riing` user + group |
-| `contrib/riingd.service.in` | `$(UNITDIR)/riingd.service` | service (`@BINDIR@` filled in) |
+| `contrib/riingd.service.in` | `$(UNITDIR)/riingd.service` | service (`@BINDIR@` filled in by `make install`, so a different `PREFIX` never ships a stale path) |
 | `docs/riingd.example.toml` | `$(DOCDIR)/` | config example |
 
 `PREFIX` defaults to `/usr/local`. udev, systemd and sysusers all read
@@ -51,7 +52,10 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="264a", ATTRS{idProduct}=="1fa[5-9a-f]|1fb
   headless machine (`usermod -aG riing <user>`).
 - `TAG+="uaccess"`: the logged-in desktop user also gets access (ACL),
   like OpenRGB's rules do. Access is still coordinated by `flock`
-  (design 0001), so this does not let two programs collide.
+  (design 0001), so this does not let two programs collide. While riingd
+  runs it holds the hub, so this only helps without riingd; talking to
+  riingd needs the group (socket mode 0660). riingctl says so when the
+  socket refuses it.
 
 ## systemd unit
 
@@ -65,7 +69,7 @@ ExecStart=@BINDIR@/riingd
 User=riing
 Group=riing
 RuntimeDirectory=riing        # /run/riing, owned by riing, removed on stop
-RuntimeDirectoryMode=0750     # group riing may reach the socket
+RuntimeDirectoryMode=0755     # anyone may look; the socket itself is 0660
 Restart=on-failure
 RestartSec=5
 RestartPreventExitStatus=2    # bad config: stop, don't loop
@@ -78,12 +82,17 @@ WantedBy=multi-user.target
   reads hwmon (world readable). Nothing else is needed.
 - **Socket**: `RuntimeDirectory` makes `/run/riing` owned by `riing` and
   removes it when the service stops, so a stale socket from an earlier
-  root run can't block anyone. The socket is mode 0660, group `riing`.
-- **Exit code 2** = config error (unreadable, invalid, unknown sensor).
-  riingd now uses it for errors found before it touches a hub.
-  `RestartPreventExitStatus=2` turns those into a plain failed unit with
-  the message in the journal. Crashes (exit 1, after `exit_speed`) are
-  restarted.
+  root run can't block anyone. The socket is mode 0660, group `riing`;
+  the directory is 0755 so that someone outside the group gets a clear
+  "permission denied" on the socket (with a hint) rather than on the
+  directory.
+- **Exit code 2** = error in the config file (unreadable, invalid, no
+  hub). `RestartPreventExitStatus=2` turns those into a plain failed
+  unit with the message in the journal. A sensor that is not found exits
+  1 and is retried every 5 s: at boot its driver (k10temp, nct6775,
+  nvme, amdgpu) may not be loaded yet, and giving up would leave the fans
+  without a curve. Crashes (exit 1, after `exit_speed`) are restarted
+  too.
 - **Sandboxing**: `DevicePolicy=closed` + `DeviceAllow=char-hidraw rw`
   (also hidraw devices plugged in later), `ProtectSystem=strict`,
   `ProtectHome`, `PrivateTmp`, `PrivateNetwork` (a socket file in /run
@@ -110,8 +119,8 @@ sudoedit /etc/riing/riingd.toml && riingd --check
 sudo systemctl daemon-reload && sudo systemctl enable --now riingd
 ```
 
-`make uninstall` removes the installed files (not the config, not the
-user).
+`sudo systemctl disable --now riingd` first, then `make uninstall`
+removes the installed files (not the config, not the user).
 
 ## CI
 

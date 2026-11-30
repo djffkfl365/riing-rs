@@ -222,8 +222,13 @@ fn run(cli: Cli) -> Result<()> {
 /// riingd, if it is running.
 fn daemon(socket: &std::path::Path) -> Result<Option<Client>> {
     Client::connect(socket).map_err(|e| {
+        let why = if e.kind() == ErrorKind::PermissionDenied {
+            " (add yourself to the riing group: sudo usermod -aG riing $USER, then log in again)"
+        } else {
+            ""
+        };
         CliError::Msg(format!(
-            "cannot talk to riingd at {}: {e}",
+            "cannot talk to riingd at {}: {e}{why}",
             socket.display()
         ))
     })

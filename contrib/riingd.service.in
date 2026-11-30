@@ -9,10 +9,11 @@ User=riing
 Group=riing
 # /run/riing: owned by riing, removed on stop (no stale socket).
 RuntimeDirectory=riing
-RuntimeDirectoryMode=0750
+RuntimeDirectoryMode=0755
 Restart=on-failure
 RestartSec=5
-# Exit code 2 is a config error: retrying won't help.
+# Exit code 2 is an error in the config file: retrying won't help.
+# A sensor that is missing (driver not loaded yet) exits 1 and is retried.
 RestartPreventExitStatus=2
 
 # Needs: /dev/hidraw* (udev group), /sys/class/hidraw and hwmon (read),

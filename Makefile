@@ -25,17 +25,15 @@ check:
 	$(CARGO) clippy --all-targets --locked -- -D warnings
 	$(CARGO) test --locked
 
-$(RELEASE)/riingd.service: contrib/riingd.service.in
-	@mkdir -p $(RELEASE)
-	sed 's|@BINDIR@|$(BINDIR)|g' $< > $@
-
-install: $(RELEASE)/riingd.service
+install:
 	@test -x $(RELEASE)/riingd || { echo "run 'make' first (not as root)"; exit 1; }
 	install -Dm755 $(RELEASE)/riingctl $(DESTDIR)$(BINDIR)/riingctl
 	install -Dm755 $(RELEASE)/riingd   $(DESTDIR)$(BINDIR)/riingd
 	install -Dm644 contrib/60-riing.rules $(DESTDIR)$(UDEVDIR)/rules.d/60-riing.rules
 	install -Dm644 contrib/riing.sysusers $(DESTDIR)$(SYSUSERSDIR)/riing.conf
-	install -Dm644 $(RELEASE)/riingd.service $(DESTDIR)$(UNITDIR)/riingd.service
+	install -d $(DESTDIR)$(UNITDIR)
+	sed 's|@BINDIR@|$(BINDIR)|g' contrib/riingd.service.in > $(DESTDIR)$(UNITDIR)/riingd.service
+	chmod 644 $(DESTDIR)$(UNITDIR)/riingd.service
 	install -Dm644 docs/riingd.example.toml $(DESTDIR)$(DOCDIR)/riingd.example.toml
 	install -Dm644 README.md $(DESTDIR)$(DOCDIR)/README.md
 	@echo
@@ -46,6 +44,7 @@ install: $(RELEASE)/riingd.service
 	@echo "  sudoedit /etc/riing/riingd.toml && riingd --check"
 	@echo "  sudo systemctl daemon-reload && sudo systemctl enable --now riingd"
 
+# Stop the service first: sudo systemctl disable --now riingd
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/riingctl $(DESTDIR)$(BINDIR)/riingd
 	rm -f $(DESTDIR)$(UDEVDIR)/rules.d/60-riing.rules

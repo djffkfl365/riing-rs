@@ -43,9 +43,9 @@ riingctl light all off
 riingctl models                     # device names for the config
 ```
 
-Needs access to `/dev/hidrawN`: after installing (below), be in the
-`riing` group (`sudo usermod -aG riing $USER`, log in again) or be the
-user at the seat. Nothing is saved on the hub; its own profile comes back after a power
+Needs access to `/dev/hidrawN`, or to riingd's socket when riingd runs:
+after installing (below), be in the `riing` group (`sudo usermod -aG
+riing $USER`, log in again). Nothing is saved on the hub; its own profile comes back after a power
 cycle.
 
 ## Install
@@ -80,8 +80,9 @@ riingctl fan 1 auto               # back to the curve
 ```
 
 riingd runs as the `riing` user, not root. After editing the config,
-`sudo systemctl restart riingd`. A config error stops the service (see
-`journalctl -u riingd`); a crash restarts it.
+`sudo systemctl restart riingd`. An error in the config file stops the
+service (see `journalctl -u riingd`); a crash or a sensor that is not
+there yet restarts it.
 
 If riingd stops (or one of its threads crashes) it sets its fans to
 `exit_speed` (default 100 %). Design: [docs/design/0005](docs/design/0005-riingd.md).
