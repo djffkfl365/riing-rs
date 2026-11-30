@@ -1,5 +1,13 @@
 # riing
 
+> [!IMPORTANT]
+> **This project is fully vibe coded.** Every line of code and
+> documentation was written by Claude through
+> [Claude Code](https://claude.com/claude-code), and reviewed by Claude
+> subagents. The maintainer set the direction, made the design decisions
+> and tested each step on real hardware. Please report anything that
+> looks wrong.
+
 Linux driver, daemon and CLI for Thermaltake **TT RGB Plus** fan hubs
 (Riing Plus, Pure Plus, ...), written in Rust.
 
@@ -9,10 +17,6 @@ by Max Chesterfield. Not affiliated with or endorsed by Thermaltake.
 > Status: early development. `riingctl` (status, fan speed, lighting) and
 > `riingd` (fan curves, socket) work on real hardware, with a udev rule and
 > a systemd unit. Releases come as .deb, .rpm and a tarball.
-
-> **AI disclosure:** this project is vibe coded with [Claude Code](https://claude.com/claude-code).
-> Code is written by Claude and reviewed and hardware-tested by the maintainer
-> step by step. Please report anything that looks wrong.
 
 ## Goals
 
