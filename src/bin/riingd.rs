@@ -43,9 +43,20 @@ struct Cli {
     hwmon: PathBuf,
 }
 
+/// Exit code for a config error. The systemd unit does not restart on
+/// it (`RestartPreventExitStatus=2`): trying again won't help.
+const EXIT_CONFIG: u8 = 2;
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli) {
+    let controller = match load(&cli) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("riingd: error: {e}");
+            return ExitCode::from(EXIT_CONFIG);
+        }
+    };
+    match run(cli, controller) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("riingd: error: {e}");
@@ -68,8 +79,7 @@ fn load(cli: &Cli) -> Result<Controller, String> {
     Controller::new(config, &cli.hwmon).map_err(|e| format!("{}: {e}", cli.config.display()))
 }
 
-fn run(cli: Cli) -> Result<(), String> {
-    let mut controller = load(&cli)?;
+fn run(cli: Cli, mut controller: Controller) -> Result<(), String> {
     if cli.check {
         print_check(&cli.config, &mut controller);
         return Ok(());

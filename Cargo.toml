@@ -2,7 +2,7 @@
 name = "riing"
 version = "0.1.0-dev"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Linux driver, daemon and CLI for Thermaltake TT RGB Plus (Riing / Pure Plus) fan hubs"
 license = "GPL-3.0-or-later"
 readme = "README.md"
