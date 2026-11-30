@@ -42,7 +42,7 @@ pub trait Transport {
 
 /// Throw away every report already queued. Returns how many were dropped.
 ///
-/// Stops after [`MAX_DRAIN`] reports even if more keep coming (some other
+/// Stops after `MAX_DRAIN` (256) reports even if more keep coming (some other
 /// program is talking to the hub non-stop). That is harmless: [`transact`]
 /// skips foreign replies anyway, draining only saves it work.
 pub fn drain<T: Transport + ?Sized>(t: &mut T) -> Result<usize> {
