@@ -58,7 +58,11 @@ cycle.
 
 ## Install
 
-Needs Rust 1.88 or newer and systemd.
+Prebuilt x86_64 binaries (glibc 2.34+) are on the
+[releases page](https://github.com/djffkfl365/riing-rs/releases): unpack,
+then `sudo make install` in that directory and continue below from
+`systemd-sysusers`. To build from source you need Rust 1.88 or newer and
+systemd.
 
 ```
 make

@@ -1,6 +1,6 @@
 [package]
 name = "riing"
-version = "0.1.0-dev"
+version = "0.1.0"
 edition = "2024"
 authors = ["izuku <19884627+djffkfl365@users.noreply.github.com>", "Claude (Anthropic) <noreply@anthropic.com>"]
 rust-version = "1.88"
