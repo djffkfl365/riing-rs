@@ -35,6 +35,7 @@ by Max Chesterfield. Not affiliated with or endorsed by Thermaltake.
 
 ```
 riingctl status                     # firmware, speed and RPM per port
+                                    # (with riingd: curve / fixed / manual)
 riingctl fan 1-3 60                 # fans on ports 1-3 to 60 %
 riingctl fan 1-3 auto               # back to riingd's curve (needs riingd)
 riingctl light all full 39c5bb      # one color on every LED

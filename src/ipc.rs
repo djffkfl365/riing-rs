@@ -95,6 +95,29 @@ pub struct HubReport {
     pub status: Option<HubStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Who sets each fan's speed, for ports riingd controls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control: Vec<PortControl>,
+}
+
+/// What sets one fan's speed in riingd.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortControl {
+    pub port: Port,
+    /// `"curve"`, `"fixed"` or `"manual"` (a riingctl override, until
+    /// `riingctl fan <port> auto`).
+    pub by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<String>,
+}
+
+impl std::fmt::Display for PortControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.curve {
+            Some(c) => write!(f, "{} {c}", self.by),
+            None => f.write_str(&self.by),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

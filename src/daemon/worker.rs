@@ -63,9 +63,17 @@ enum Msg {
     /// Manual override from riingctl; `None` = back to auto.
     Manual(Vec<Port>, Option<Percent>, Sender<PortReport>),
     Light(Vec<Port>, Effect, Sender<PortReport>),
-    Status(Sender<Result<HubStatus, String>>),
+    Status(Sender<Result<WorkerStatus, String>>),
     /// Set riingd-owned fans to this speed (if any), then stop.
     Shutdown(Option<Percent>, Sender<()>),
+}
+
+/// A hub's status plus what riingd knows about it.
+#[derive(Debug, Clone)]
+pub struct WorkerStatus {
+    pub hub: HubStatus,
+    /// Ports with a manual override from riingctl.
+    pub manual: Vec<Port>,
 }
 
 /// Talk to a worker thread.
@@ -95,7 +103,7 @@ impl WorkerHandle {
             .unwrap_or_else(|e| ports.iter().map(|&p| (p, Err(e.clone()))).collect())
     }
 
-    pub fn status(&self) -> Result<HubStatus, String> {
+    pub fn status(&self) -> Result<WorkerStatus, String> {
         self.ask(Msg::Status)?
     }
 
@@ -367,7 +375,20 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    fn status(&mut self) -> Result<HubStatus, String> {
+    fn status(&mut self) -> Result<WorkerStatus, String> {
+        let manual = self
+            .fans
+            .iter()
+            .filter(|(_, f)| f.manual.is_some())
+            .map(|(&p, _)| p)
+            .collect();
+        Ok(WorkerStatus {
+            hub: self.hub_status()?,
+            manual,
+        })
+    }
+
+    fn hub_status(&mut self) -> Result<HubStatus, String> {
         let unit = self.unit();
         let Some((info, hub)) = &mut self.hub else {
             return Err(format!("hub {unit} not connected"));

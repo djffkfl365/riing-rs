@@ -12,11 +12,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::ipc::{FanSpeed, HubReport, PortReport, Request, Response};
+use crate::ipc::{FanSpeed, HubReport, PortControl, PortReport, Request, Response};
 use crate::lighting::MAX_LEDS;
 use crate::protocol::Port;
 
-use super::config::Config;
+use super::config::{Config, FanMode};
 use super::log;
 use super::worker::WorkerHandle;
 
@@ -242,13 +242,15 @@ pub fn handle(req: Request, config: &Config, workers: &[WorkerHandle]) -> Respon
                 .map(|w| match w.status() {
                     Ok(s) => HubReport {
                         unit: w.unit,
-                        status: Some(s),
+                        control: control(config, w.unit, &s.manual),
+                        status: Some(s.hub),
                         error: None,
                     },
                     Err(e) => HubReport {
                         unit: w.unit,
                         status: None,
                         error: Some(e),
+                        control: Vec::new(),
                     },
                 })
                 .collect();
@@ -290,6 +292,34 @@ pub fn handle(req: Request, config: &Config, workers: &[WorkerHandle]) -> Respon
             ok_ports(report)
         }
     }
+}
+
+/// Who sets each fan on hub `unit`: the config, or a manual override.
+fn control(config: &Config, unit: u8, manual: &[Port]) -> Vec<PortControl> {
+    let configured = config
+        .hubs
+        .iter()
+        .find(|h| h.unit == unit)
+        .map(|h| &h.ports);
+    Port::ALL
+        .iter()
+        .filter_map(|&port| {
+            let (by, curve) = if manual.contains(&port) {
+                ("manual", None)
+            } else {
+                match configured.and_then(|p| p.get(&port)).map(|p| &p.fan) {
+                    Some(FanMode::Curve(c)) => ("curve", Some(c.clone())),
+                    Some(FanMode::Fixed(_)) => ("fixed", None),
+                    Some(FanMode::None) | None => return None,
+                }
+            };
+            Some(PortControl {
+                port,
+                by: by.into(),
+                curve,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -344,12 +374,16 @@ unit = 1
         let started = Instant::now();
         let hubs = c.status(None).unwrap();
         assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(hubs[0].control.len(), 1);
+        assert_eq!(hubs[0].control[0].to_string(), "fixed");
         assert_eq!(hubs[0].status.as_ref().unwrap().fans[0].speed.get(), 40);
 
         let p1 = Port::new(1).unwrap();
         let res = c.set_fan(Some(1), &[p1], Percent::new(85));
         assert!(res[0].1.is_ok());
         assert_eq!(hub.lock().speeds[0], 85);
+        let control = &c.status(None).unwrap()[0].control;
+        assert_eq!(control[0].to_string(), "manual");
         let res = c.set_fan(None, &[p1], None);
         assert!(res[0].1.is_ok());
         assert_eq!(hub.lock().speeds[0], 40);

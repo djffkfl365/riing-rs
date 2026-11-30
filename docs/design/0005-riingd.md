@@ -162,6 +162,12 @@ Line-delimited JSON, one request and one response per line, so
 Responses: `{"ok":true,"hubs":[...]}` / `{"ok":true,"ports":[{"port":1,"error":null}...]}`
 / `{"ok":false,"error":"hub 1 not connected"}`.
 
+Each hub in a status response also says who sets each fan riingd
+controls: `"control":[{"port":1,"by":"curve","curve":"cpu"},
+{"port":2,"by":"manual"}]` (`by` = curve | fixed | manual). riingctl
+shows it after the rpm, so a forgotten override is visible:
+`port 2   80%   1210 rpm  manual`.
+
 - `fan` with a number overrides the curve for those ports until `auto`
   or a daemon restart. `riingctl fan 1 auto` sends `"auto"`.
 - `fan` on a hub with `fans = "none"` is refused (design 0001: someone

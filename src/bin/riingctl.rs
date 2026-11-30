@@ -15,7 +15,7 @@ use riing::Error;
 use riing::control::{self, Backend, ColorList, Direct, HubStatus, PortList, PortResults};
 use riing::device::Model;
 use riing::discovery::{self, HubInfo};
-use riing::ipc::{self, Client};
+use riing::ipc::{self, Client, PortControl};
 use riing::lighting::{Effect, Rgb, Speed};
 use riing::protocol::Percent;
 
@@ -245,7 +245,7 @@ fn status_via_daemon(c: &mut Client, hub: Option<u8>) -> Result<()> {
             println!();
         }
         match (&h.status, &h.error) {
-            (Some(s), _) => print!("{}", format_status(s)),
+            (Some(s), _) => print!("{}", format_status(s, &h.control)),
             (None, e) => {
                 eprintln!(
                     "error: hub {}: {}",
@@ -265,7 +265,7 @@ fn status_via_daemon(c: &mut Client, hub: Option<u8>) -> Result<()> {
 fn status_direct(unit: Option<u8>, socket: &std::path::Path) -> Result<()> {
     let hubs = select_hubs(unit, true)?;
     if let [info] = hubs.as_slice() {
-        print!("{}", format_status(&open(info, socket)?.status()?));
+        print!("{}", format_status(&open(info, socket)?.status()?, &[]));
         return Ok(());
     }
     let mut failed = 0;
@@ -275,7 +275,7 @@ fn status_direct(unit: Option<u8>, socket: &std::path::Path) -> Result<()> {
         }
         // One unreachable hub must not hide the others.
         match open(&info, socket).and_then(|mut b| Ok(b.status()?)) {
-            Ok(s) => print!("{}", format_status(&s)),
+            Ok(s) => print!("{}", format_status(&s, &[])),
             Err(e) => {
                 eprintln!("error: hub {}: {}", info.unit, message(&e));
                 if let Some(h) = hint(&e) {
@@ -310,7 +310,8 @@ fn check(results: PortResults) -> Result<()> {
     )))
 }
 
-fn format_status(s: &HubStatus) -> String {
+/// `control`: who sets each fan, when riingd is asked (empty otherwise).
+fn format_status(s: &HubStatus, control: &[PortControl]) -> String {
     let mut out = format!(
         "hub {}  {}  firmware {}\n",
         s.unit,
@@ -324,8 +325,12 @@ fn format_status(s: &HubStatus) -> String {
         } else {
             ""
         };
+        let by = control
+            .iter()
+            .find(|c| c.port == f.port)
+            .map_or(String::new(), |c| format!("  {c}"));
         out.push_str(&format!(
-            "  port {}  {:>4}  {:>5} rpm{note}\n",
+            "  port {}  {:>4}  {:>5} rpm{by}{note}\n",
             f.port,
             f.speed.to_string(),
             f.rpm
@@ -472,10 +477,30 @@ mod tests {
             fans: vec![fan(1, 60, 1051), fan(4, 60, 0), fan(5, 0, 0)],
         };
         assert_eq!(
-            format_status(&s),
+            format_status(&s, &[]),
             "hub 1  /dev/hidraw1  firmware 2.0.3\n\
              \x20 port 1   60%   1051 rpm\n\
              \x20 port 4   60%      0 rpm  (no fan?)\n\
+             \x20 port 5    0%      0 rpm\n"
+        );
+        // Through riingd: who sets each fan.
+        let control = [
+            PortControl {
+                port: Port::new(1).unwrap(),
+                by: "curve".into(),
+                curve: Some("cpu".into()),
+            },
+            PortControl {
+                port: Port::new(4).unwrap(),
+                by: "manual".into(),
+                curve: None,
+            },
+        ];
+        assert_eq!(
+            format_status(&s, &control),
+            "hub 1  /dev/hidraw1  firmware 2.0.3\n\
+             \x20 port 1   60%   1051 rpm  curve cpu\n\
+             \x20 port 4   60%      0 rpm  manual  (no fan?)\n\
              \x20 port 5    0%      0 rpm\n"
         );
     }
