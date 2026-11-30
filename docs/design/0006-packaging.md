@@ -1,6 +1,6 @@
 # 0006: Packaging (step 7)
 
-Status: **implemented** (step 7).
+Status: **implemented** (step 7). Installed and tested on hardware 2026-11-30.
 
 ## Goal
 
@@ -128,6 +128,24 @@ GitHub Actions: `cargo fmt --check`, `cargo clippy -D warnings`,
 `cargo test` on stable, and `cargo check` on the MSRV from `Cargo.toml`.
 All tests run without hardware (FakeHub, temp-dir sysfs). Tests through
 the kernel with `uhid` need root in CI; they are left for later.
+
+## Hardware test (2026-11-30)
+
+`make install` to `/usr/local` on Ubuntu (systemd 259), G3 hub with 3×
+Pure Plus, `exit_speed = "keep"`:
+
+- sysusers created `riing` (uid/gid 981); after the udev trigger
+  `/dev/hidraw1` is `root:riing 0660`, the other hidraw device untouched.
+- `riingd --check` as user `riing` reads the config and coretemp.
+- Service starts as `riing`; `/run/riing` is `riing:riing 0755`, socket
+  `0660`. Memory 1.6 MB.
+- riingctl outside the group: "permission denied" with the group hint.
+  In the group: status, `fan 1 80`, `fan 1 auto` all through riingd.
+- SIGKILL: systemd restarted it after 5 s (`NRestarts=1`), hub
+  reconnected, curve back.
+- `systemctl stop`: speeds kept (keep), `/run/riing` removed, direct
+  riingctl works right after.
+- `systemd-analyze security riingd`: 0.7 SAFE.
 
 ## Not in this step
 
