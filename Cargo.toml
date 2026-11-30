@@ -1,6 +1,6 @@
 [package]
 name = "riing"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 authors = ["izuku <19884627+djffkfl365@users.noreply.github.com>", "Claude (Anthropic) <noreply@anthropic.com>"]
 rust-version = "1.88"
@@ -42,3 +42,7 @@ toml = "1.2.3"
 tempfile = "3"
 # socketpair() stands in for a hub in the hidraw tests.
 rustix = { version = "1", features = ["net"] }
+
+[profile.release]
+# Smaller binaries and packages; panics still print a message.
+strip = true

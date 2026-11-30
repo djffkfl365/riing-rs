@@ -33,6 +33,21 @@ jobs:
           tar czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           echo "NAME=$name" >> "$GITHUB_ENV"
+      - name: deb and rpm
+        env:
+          NFPM: "2.49.0"
+        run: |
+          curl -sSfLO "https://github.com/goreleaser/nfpm/releases/download/v$NFPM/nfpm_${NFPM}_Linux_x86_64.tar.gz"
+          curl -sSfLO "https://github.com/goreleaser/nfpm/releases/download/v$NFPM/checksums.txt"
+          grep " nfpm_${NFPM}_Linux_x86_64.tar.gz\$" checksums.txt | sha256sum -c
+          tar xzf "nfpm_${NFPM}_Linux_x86_64.tar.gz" nfpm
+          sed 's|@BINDIR@|/usr/bin|g' contrib/riingd.service.in > target/release/riingd.service
+          mkdir -p pkg
+          export VERSION=${GITHUB_REF_NAME#v}
+          ./nfpm package -f contrib/nfpm.yaml -p deb -t pkg/
+          ./nfpm package -f contrib/nfpm.yaml -p rpm -t pkg/
+          (cd pkg && sha256sum * > SHA256SUMS-packages)
+          ls -l pkg
       - name: Release notes from CHANGELOG.md
         run: |
           awk -v v="${GITHUB_REF_NAME#v}" '
@@ -42,4 +57,6 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --title "riing $GITHUB_REF_NAME" --notes-file notes.md "$NAME.tar.gz" "$NAME.tar.gz.sha256"
+        run: >
+          gh release create "$GITHUB_REF_NAME" --title "riing $GITHUB_REF_NAME"
+          --notes-file notes.md "$NAME.tar.gz" "$NAME.tar.gz.sha256" pkg/*

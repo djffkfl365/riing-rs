@@ -1,0 +1,63 @@
+# .deb and .rpm for riing, built with nfpm (https://nfpm.goreleaser.com)
+# by the release workflow. By hand, from the repository root:
+#   make
+#   sed 's|@BINDIR@|/usr/bin|g' contrib/riingd.service.in > target/release/riingd.service
+#   VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml) nfpm package -f contrib/nfpm.yaml -p deb -t target/
+name: riing
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: utils
+priority: optional
+maintainer: izuku <19884627+djffkfl365@users.noreply.github.com>
+description: |
+  Fan curves and lighting for Thermaltake TT RGB Plus hubs.
+  riingctl sets fan speed and lighting and shows status; riingd runs fan
+  curves from hwmon sensors as a systemd service. Talks to /dev/hidraw
+  directly, no Python or libusb.
+homepage: https://github.com/djffkfl365/riing-rs
+license: GPL-3.0-or-later
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.34)
+    recommends:
+      - systemd
+  rpm:
+    depends:
+      - glibc >= 2.34
+
+contents:
+  - src: target/release/riingctl
+    dst: /usr/bin/riingctl
+    file_info: { mode: 0755 }
+  - src: target/release/riingd
+    dst: /usr/bin/riingd
+    file_info: { mode: 0755 }
+  - src: target/release/riingd.service
+    dst: /usr/lib/systemd/system/riingd.service
+    file_info: { mode: 0644 }
+  - src: contrib/60-riing.rules
+    dst: /usr/lib/udev/rules.d/60-riing.rules
+    file_info: { mode: 0644 }
+  - src: contrib/riing.sysusers
+    dst: /usr/lib/sysusers.d/riing.conf
+    file_info: { mode: 0644 }
+  - src: docs/riingd.example.toml
+    dst: /usr/share/doc/riing/riingd.example.toml
+    file_info: { mode: 0644 }
+  - src: README.md
+    dst: /usr/share/doc/riing/README.md
+    file_info: { mode: 0644 }
+  - src: CHANGELOG.md
+    dst: /usr/share/doc/riing/CHANGELOG.md
+    file_info: { mode: 0644 }
+  - src: LICENSE
+    dst: /usr/share/doc/riing/LICENSE
+    file_info: { mode: 0644 }
+
+scripts:
+  postinstall: contrib/pkg/postinstall.sh
+  preremove: contrib/pkg/preremove.sh
+  postremove: contrib/pkg/postremove.sh

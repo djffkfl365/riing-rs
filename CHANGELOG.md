@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.1] - 2026-11-30
+
+### Added
+
+- `.deb` (Debian, Ubuntu) and `.rpm` (tested on Fedora) packages on
+  the release page. They install to `/usr`, create the `riing` user,
+  apply the udev rule and reload systemd. riingd is not enabled until
+  you write `/etc/riing/riingd.toml` and enable it.
+
+```
+sudo apt install ./riing_0.1.1_amd64.deb      # Debian, Ubuntu
+sudo dnf install ./riing-0.1.1-1.x86_64.rpm   # Fedora
+```
+
+### Changed
+
+- Release binaries are stripped (smaller).
+
 ## [0.1.0] - 2026-11-30
 
 First release. A Rust rewrite of

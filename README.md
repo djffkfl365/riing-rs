@@ -8,7 +8,7 @@ by Max Chesterfield. Not affiliated with or endorsed by Thermaltake.
 
 > Status: early development. `riingctl` (status, fan speed, lighting) and
 > `riingd` (fan curves, socket) work on real hardware, with a udev rule and
-> a systemd unit. No distribution packages yet.
+> a systemd unit. Releases come as .deb, .rpm and a tarball.
 
 > **AI disclosure:** this project is vibe coded with [Claude Code](https://claude.com/claude-code).
 > Code is written by Claude and reviewed and hardware-tested by the maintainer
@@ -58,11 +58,20 @@ cycle.
 
 ## Install
 
-Prebuilt x86_64 binaries (glibc 2.34+) are on the
-[releases page](https://github.com/djffkfl365/riing-rs/releases): unpack,
-then `sudo make install` in that directory and continue below from
-`systemd-sysusers`. To build from source you need Rust 1.88 or newer and
-systemd.
+From the [releases page](https://github.com/djffkfl365/riing-rs/releases)
+(x86_64, glibc 2.34+), nothing to build:
+
+```
+sudo apt install ./riing_<version>_amd64.deb      # Debian, Ubuntu
+sudo dnf install ./riing-<version>-1.x86_64.rpm   # Fedora (tested); other rpm distros untested
+```
+
+The package creates the `riing` user and applies the udev rule; continue
+with "Daemon" below. Other distributions: the `.tar.gz` has the binaries,
+`sudo make install` in it copies them (no compiler needed), then run the
+commands below from `systemd-sysusers` on.
+
+From source (Rust 1.88 or newer, systemd):
 
 ```
 make
@@ -83,7 +92,8 @@ uninstall` removes them again. Details:
 `/etc/riing/riingd.toml`, then:
 
 ```
-sudo install -Dm644 /usr/local/share/doc/riing/riingd.example.toml /etc/riing/riingd.toml
+# package: /usr/share/doc/riing, make install: /usr/local/share/doc/riing
+sudo install -Dm644 /usr/share/doc/riing/riingd.example.toml /etc/riing/riingd.toml
 sudoedit /etc/riing/riingd.toml
 riingd --check                    # parse config, show sensors and current curve speed
 sudo systemctl enable --now riingd

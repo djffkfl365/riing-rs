@@ -124,6 +124,29 @@ sudo systemctl daemon-reload && sudo systemctl enable --now riingd
 `sudo systemctl disable --now riingd` first, then `make uninstall`
 removes the installed files (not the config, not the user).
 
+## Packages (0.1.1)
+
+The release workflow also builds a `.deb` and an `.rpm` with
+[nfpm](https://nfpm.goreleaser.com) from `contrib/nfpm.yaml`: the same
+files as `make install`, under `/usr` instead of `/usr/local`
+(`PREFIX=/usr`). The scripts in `contrib/pkg/`:
+
+- **postinstall** (install and upgrade): `systemd-sysusers`, udev reload
+  and trigger, `daemon-reload`, `try-restart riingd` (an upgrade restarts
+  a running riingd with the new binary). It never enables riingd, and
+  prints the next steps while `/etc/riing/riingd.toml` does not exist.
+- **preremove** (removal only, not upgrade): `disable --now riingd`, so
+  `exit_speed` is applied before the binary goes away.
+- **postremove**: `daemon-reload`, udev reload. The `riing` user and
+  `/etc/riing` are kept.
+
+Depends on glibc ≥ 2.34 (built on ubuntu-22.04); the deb recommends
+systemd. Tested in Debian stable and Fedora containers (install,
+reinstall, remove) and on the test machine.
+
+Do not mix with `make install`: units and rules in `/usr/local/lib`
+win over the package's in `/usr/lib`. `sudo make uninstall` first.
+
 ## CI
 
 GitHub Actions: `cargo fmt --check`, `cargo clippy -D warnings`,
@@ -151,5 +174,5 @@ Pure Plus, `exit_speed = "keep"`:
 
 ## Not in this step
 
-Distribution packages (deb, AUR), `riingd reload`, suspend/resume
+AUR, signed package repositories, `riingd reload`, suspend/resume
 handling, uhid tests.
