@@ -6,7 +6,7 @@ Status: **implemented** (step 3). Hardware-tested 2026-11-29.
 
 A `Hub` type on top of any [`Transport`] that knows the G3 hub commands:
 init, firmware version, read fan status, set fan speed. Lighting packets
-come in step 4, the daemon's I/O task and socket in step 6.
+are in design 0003, the daemon's per-hub worker and socket in 0005.
 
 Out of scope here, on purpose:
 
@@ -82,14 +82,18 @@ send(request):
   blocked meanwhile; acceptable because there is nothing else useful to
   send to that hub.
 - `Hub::new` does not send init (lazy init, design 0001 section 4).
-- `Hub::init_count()` counts successful inits, so the daemon can re-apply
-  fan speeds after a re-init if init turns out to reset them (0001 open
-  question 1).
+- `Hub::init_count()` counts successful inits. Init turned out not to
+  reset fan speed or lighting (design 0003), but a re-init still means
+  the hub was reset somehow (power blip), so riingd's worker sends all
+  wanted speeds and lighting again when the count goes up.
 
 Known hole: because `32 51 fc` has no port, a SET reply that arrives very
 late (after we gave up on it and drained) can be taken as the ack of the
-next SET. The daemon reads fan status every cycle anyway, so a SET that
-was not applied shows up as a speed mismatch and is sent again.
+next SET. riingd trusts the ack and does not read fan status back, so
+such a SET stays wrong until the speed is sent again: when the wanted
+speed for that port changes, or after a reconnect or re-init (the
+worker then sends every wanted speed). Reading the speed back now and
+then and resending on a mismatch would close the hole; not done yet.
 
 ## API sketch
 
@@ -118,18 +122,18 @@ New errors: `Rejected { request, status }`, `NotInitialized`,
 
 ## Verifying without hardware
 
-1. **Fake hub** (`riing::sim`, test-only for now): a `Transport` that
+1. **Fake hub** (`riing::sim`, test-only): a `Transport` that
    behaves like the hub as documented above: answers `33 fe` until
    `fe 33`, remembers set speeds, reports RPM. Options inject OpenRGB
    noise (foreign replies), dropped replies (timeouts) and a hub that
    "reboots" (back to uninitialized). All `Hub` logic is tested against it.
-2. **uhid, later (step 7):** Linux `/dev/uhid` lets a userspace program
+2. **uhid (not done yet):** Linux `/dev/uhid` lets a userspace program
    create a real HID device. A uhid-backed fake hub appears as a real
    `/dev/hidrawN` with VID 264a / PID 1fa5, so discovery, hidraw, flock
    and the CLI can be tested end to end in CI. Needs root (or a CI VM).
-3. **What still needs the real hub:** whether init resets speeds or
-   lighting, and LED order (step 4). (The `fc` SET reply, first only
-   claimed by TTController, is now confirmed.)
+3. **What needed the real hub** (all answered 2026-11-29): init resets
+   neither speeds nor lighting, LED order (design 0003), and the `fc` SET
+   reply, first only claimed by TTController.
 
 ## Hardware test for this step
 

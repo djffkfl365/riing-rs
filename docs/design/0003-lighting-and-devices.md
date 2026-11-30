@@ -11,8 +11,10 @@ Status: **implemented** (step 4). Hardware-tested 2026-11-29 on a G3 hub
   is and which way the numbering goes, what FULL does with its colors,
   and whether init resets lighting or fan speed (0001 open questions 1, 2).
 
-Effects that change over time (rainbow rotation, temperature colors) are
-the daemon's job (step 6). This step only sends one frame.
+Effects that change over time (rainbow rotation, temperature colors)
+would be the daemon's job, but riingd does not do them yet either
+(design 0005). riing only sends single packets; anything that moves is
+one of the hub's built-in animations.
 
 ## Lighting packet
 
@@ -37,15 +39,14 @@ Speed: Extreme `00`, Fast `01`, Normal `02`, Slow `03`.
   a different mode, so the API makes that impossible (speed is part of
   the effect variant, not a separate argument).
 - **Color order is G, R, B**: upstream (`compass_to_rgb` returns g, r, b),
-  OpenRGB (`SetChannelLEDs`) and TTController (`SetRgb`) all agree. To be
-  confirmed on hardware (full red must look red).
+  OpenRGB (`SetChannelLEDs`) and TTController (`SetRgb`) all agree.
+  Confirmed on hardware (full red looks red).
 - **At most 20 colors per packet** (64 − 4 header bytes = 60 = 20 × 3);
   OpenRGB also caps zones at 20. More → `Error::InvalidArgument`.
 - Reply: `32 52 fc` on success (TTController checks it), like `32 51`
   no port echo. Same matching rule and same caveat as 0002.
-- **Full** sends its one color repeated 20 times. If the hub only uses
-  the first color that is harmless; if it reads every LED, all are lit.
-  The hardware test checks which one it is.
+- **Full** sends its one color repeated 20 times. The hub only uses the
+  first color (hardware test below), so the repeats are harmless.
 
 ### API
 
@@ -66,22 +67,24 @@ impl<T: Transport> Hub<T> {
 Checks done before sending (`Error::InvalidArgument`): more than 20
 colors; Ripple / Blink / Pulse / Wave with no color at all (hub behavior
 unknown). Not checked: color count vs. the device's LED count; that is
-the caller's job (`Model::led_count()`), the daemon will build effects
-per model.
+the caller's job (`Model::led_count()`); riingd's config check rejects
+more colors than the port's model has LEDs.
 
 Ripple / Blink / Pulse / Wave colors are per LED, like PerLed. A shorter
 list is repeated over all 20 LEDs before sending, so `pulse normal
 ff0000` lights the whole ring (hardware test 2026-11-30: sending only
 one color lit only LED 0).
 
-Animation frames (step 6) should use a `Hub` with fewer retries
-(`with_retries(0)`): a lost frame is replaced by the next one anyway.
+If riingd ever sends its own animation frames, they should use a `Hub`
+with fewer retries (`with_retries(0)`): a lost frame is replaced by the
+next one anyway.
 
 ## Device models
 
 The hub cannot tell what is connected to a port (no query for it; the
-only hint is RPM > 0 for fans). So the model comes from the user's
-config (step 6). This module only knows the facts per model:
+only hint is RPM > 0 for fans). So the model comes from riingd's
+config (`model` per port, design 0005). This module only knows the
+facts per model:
 
 | Model | LEDs | Fan | Source |
 | --- | --- | --- | --- |
@@ -91,10 +94,10 @@ config (step 6). This module only knows the facts per model:
 | Pacific PR22-D5, W4, V-GTX, Rad Plus, Lumi Plus | 12 | no | upstream, untested |
 | Generic | 1–20, user given | user given | for anything else |
 
-LED layout (filled in by the hardware test, Pure Plus only for now):
-where LED 0 sits, seen from the front of the fan, and whether LED 1 is
-clockwise or counter-clockwise from it. The daemon needs this for effects
-that move around the ring.
+LED layout, known for Pure Plus only (hardware test below): where LED 0
+sits, seen from the front of the fan, and whether LED 1 is clockwise or
+counter-clockwise from it. Effects that move around the ring would need
+this.
 
 ## Hardware results (2026-11-29)
 

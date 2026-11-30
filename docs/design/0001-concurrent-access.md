@@ -1,6 +1,9 @@
 # 0001: Concurrent access to the hub
 
-Status: **draft**. Some items need hardware tests (see "Open questions").
+Status: **implemented** in steps 2-7: reply matching and the `flock` in
+step 2, lazy init in step 3 (design 0002), riingctl's access order in
+step 5 (0004), the daemon and its socket in step 6 (0005), the socket
+group in step 7 (0006). Open question 3 is still open.
 
 ## Problem
 
@@ -92,8 +95,8 @@ Because of fact 1, every reader must expect foreign replies:
 2. Write the request.
 3. Read replies until one matches the request header
    (`[cmd, sub]`, plus `port` for per-port commands) **or is `33 fe`**,
-   or until a timeout (default 250 ms). Non-matching replies are logged at
-   `trace` and dropped. Reports already queued at the deadline are still
+   or until a timeout (default 250 ms). Non-matching replies are skipped
+   silently (nothing is logged). Reports already queued at the deadline are still
    checked, so a burst of OpenRGB replies cannot hide ours.
 4. Timeout → retry up to 2 times, then return an error for that request
    (the daemon keeps running).
@@ -116,13 +119,14 @@ up after about 5 s. The 250 ms timeout only covers waiting for the reply.
 
 ### 5. Missing or disappearing hub
 
-- No hub at startup → log a warning and wait for it via udev, do not crash
+- No hub at startup → log a warning and look for it again every 5 s
+  (`find_hubs()`, a sysfs directory read; no udev library), do not crash
   (upstream #49).
 - Hub unplugged → the kernel keeps our fd, but `read()` fails with `EIO`,
   `write()` with `ENODEV` and `poll()` reports `POLLERR | POLLHUP`
   (`drivers/hid/hidraw.c`). The transport maps all of these to one
-  `Disconnected` error → drop the hub, wait for it to come back via udev,
-  re-apply the last fan state.
+  `Disconnected` error → drop the hub, look for it every 5 s the same
+  way, re-apply the wanted fan speeds and lighting when it is back.
 
 ## Not doing (for now)
 
@@ -137,5 +141,8 @@ up after about 5 s. The 250 ms timeout only covers waiting for the reply.
    So lazy init is a safety margin, not a necessity; it stays because it
    costs nothing.
 3. Does the hub answer correctly when two handles send requests within a
-   few ms of each other (riingd + OpenRGB at the same time)?
+   few ms of each other (riingd + OpenRGB at the same time)? **Still
+   open**: not tested on hardware with OpenRGB. The code handles it as
+   far as it can (foreign replies skipped, foreign `33 fe` costs at most
+   two re-inits, design 0002); this is tested only against the fake hub.
 4. ~~What does `33 50` (firmware version) return?~~ `33 50 02 00 03` on unit 1 (2026-11-27).

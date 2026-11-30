@@ -10,22 +10,28 @@ works on real hardware the repository goes public.
 ## Commands
 
 ```
-riingctl [--hub UNIT] status
-riingctl [--hub UNIT] fan  <PORTS> <PERCENT>
-riingctl [--hub UNIT] light <PORTS> off
-riingctl [--hub UNIT] light <PORTS> full <COLOR>
-riingctl [--hub UNIT] light <PORTS> leds <COLOR>[,<COLOR>...]
-riingctl [--hub UNIT] light <PORTS> flow|spectrum [SPEED]
-riingctl [--hub UNIT] light <PORTS> ripple|blink|pulse|wave <SPEED> <COLOR>[,...]
+riingctl [OPTIONS] status
+riingctl [OPTIONS] fan  <PORTS> <PERCENT>
+riingctl [OPTIONS] fan  <PORTS> auto
+riingctl [OPTIONS] light <PORTS> off
+riingctl [OPTIONS] light <PORTS> full <COLOR>
+riingctl [OPTIONS] light <PORTS> leds <COLOR>[,<COLOR>...]
+riingctl [OPTIONS] light <PORTS> flow|spectrum [SPEED]
+riingctl [OPTIONS] light <PORTS> ripple|blink|pulse|wave <SPEED> <COLOR>[,...]
 riingctl models
+
+OPTIONS: --hub UNIT, --socket PATH (both also allowed after the subcommand)
 ```
 
 - `PORTS`: `1`, `1,3`, `1-3` or `all`.
 - `COLOR`: `rrggbb` / `#rrggbb`. `SPEED`: extreme, fast, normal, slow.
 - `--hub UNIT`: DIP switch unit. Default: the only hub; with several hubs
   `status` shows all of them, and other commands need `--hub`.
-- `models` lists device model names and LED counts (for the config in
-  step 6).
+- `--socket PATH`: riingd's socket, default `/run/riing/riingd.sock`.
+- `fan <PORTS> auto` hands the ports back to riingd's config (curve or
+  fixed speed). Only works through riingd; without it riingctl says so.
+- `models` lists device model names and LED counts (for riingd's
+  config).
 
 `status` output:
 
@@ -42,17 +48,20 @@ hub 1  /dev/hidraw1  firmware 2.0.3
 (design 0003).
 
 Nothing is saved to the hub (`32 53` is never sent): the hub's own
-profile comes back after a power cycle, and riingd (step 6) re-applies
-its state when it runs.
+profile comes back after a power cycle, and riingd re-applies its state
+when it runs.
 
 ## Access (design 0001)
 
-1. riingd socket answers → send the request to riingd. *(step 6; until
-   then this step is skipped.)*
-2. Else open the hub with `open_exclusive` and talk to it directly.
-3. `Busy` → error: "hub 1 is in use by riingd or another riingctl".
-   With step 6: socket missing but lock held → "riingd is running but not
-   responding".
+1. Connect to riingd's socket. If that works, send the request to riingd
+   (the `Socket` backend; `--hub` goes to riingd, no sysfs scan). If the
+   socket refuses us for permissions, stop with an error and a hint to
+   join the `riing` group; no fallback.
+2. Socket file missing or nobody listening → find the hub in sysfs, open
+   it with `open_exclusive` and talk to it directly.
+3. `Busy` (lock held): if the socket file exists → "hub 1 (...) is
+   locked, and riingd does not answer on <socket>"; otherwise → "hub 1
+   (...) is in use by another riingctl or riingd".
 
 Multi-port commands (`fan 1-3 50`) try every port and print each port
 that failed; exit code 1 if any did. `status` with several hubs prints
@@ -61,13 +70,9 @@ every hub it can reach and reports the others.
 Arguments clap cannot check (e.g. 21 colors) are checked before the hub
 is opened and also exit with 2.
 
-For step 6: the socket backend needs its own error case (e.g.
-`Error::Daemon(String)` for an error reported by riingd), and with riingd
-running the CLI should send `--hub` to riingd instead of scanning sysfs.
-
-So the CLI code talks to a small trait (`Backend`: status, set fan, set
-lighting), with a direct implementation now and a socket implementation
-in step 6. Commands do not know which one they use.
+The CLI code talks to a small trait (`Backend`: status, set fan, set
+lighting) with two implementations, `Direct` and `Socket`. Errors
+reported by riingd come back as `Error::Daemon(String)`.
 
 `light` while OpenRGB owns lighting: allowed. A CLI call is an explicit
 user action; OpenRGB will overwrite it on its next update anyway.
@@ -81,7 +86,7 @@ user action; OpenRGB will overwrite it on its next update anyway.
 | 2 | usage error (bad arguments) |
 
 Permission denied on the hidraw node gets a hint: run with sudo, or
-install the udev rule (step 7).
+install the udev rule (design 0006).
 
 Messages print the whole error chain on one line:
 `error: cannot open /dev/hidraw1: Permission denied (os error 13)`.
@@ -96,4 +101,4 @@ and it is the part users touch most.
 ## Not in this step
 
 - `--json` output (easy to add on top of the same status struct).
-- Config file, fan curves, animated effects: riingd (step 6).
+- Config file and fan curves: those are riingd's (design 0005).

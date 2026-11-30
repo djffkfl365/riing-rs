@@ -16,7 +16,8 @@ by Max Chesterfield. Not affiliated with or endorsed by Thermaltake.
 
 ## Goals
 
-- Single static binary, no Python, no libusb/hidapi C dependency (talks to `/dev/hidraw*` directly)
+- Two small binaries, no Python, no libusb/hidapi C dependency: they talk to
+  `/dev/hidraw*` directly and link only glibc (and libgcc_s). Not static.
 - Low CPU usage in the daemon (upstream issue #41)
 - Correct packaging: udev rule + systemd unit (upstream #44, #52)
 - No crash when the hub is missing (upstream #49)
@@ -27,7 +28,7 @@ by Max Chesterfield. Not affiliated with or endorsed by Thermaltake.
 | Device | USB ID | Status |
 | --- | --- | --- |
 | TT RGB Plus hub (G3) | `264a:1fa5` + (unit − 1) | in progress (tested: unit 1) |
-| Riing Plus fan (12 LEDs) | via hub | planned |
+| Riing Plus fan (12 LEDs) | via hub | supported (`riing-plus`), untested |
 | Pure Plus 12 RGB fan (9 LEDs) | via hub | tested: fan + lighting, LED 0 at 2 o'clock, clockwise |
 
 ## Usage
@@ -35,6 +36,7 @@ by Max Chesterfield. Not affiliated with or endorsed by Thermaltake.
 ```
 riingctl status                     # firmware, speed and RPM per port
 riingctl fan 1-3 60                 # fans on ports 1-3 to 60 %
+riingctl fan 1-3 auto               # back to riingd's curve (needs riingd)
 riingctl light all full 39c5bb      # one color on every LED
 riingctl light 1 leds ff0000,00ff00 # per-LED colors
 riingctl light all spectrum slow    # built-in rainbow
@@ -42,6 +44,11 @@ riingctl light all pulse normal 39c5bb  # built-in animation in one color
 riingctl light all off
 riingctl models                     # device names for the config
 ```
+
+With more than one hub, pick one with `--hub N` (DIP switch unit);
+`status` without it shows all hubs. riingctl first tries riingd's socket
+(`/run/riing/riingd.sock`, change with `--socket PATH`); if nothing
+listens there it opens the hub directly.
 
 Needs access to `/dev/hidrawN`, or to riingd's socket when riingd runs:
 after installing (below), be in the `riing` group (`sudo usermod -aG
@@ -79,13 +86,25 @@ riingctl fan 1 80                 # manual override through riingd
 riingctl fan 1 auto               # back to the curve
 ```
 
-riingd runs as the `riing` user, not root. After editing the config,
-`sudo systemctl restart riingd`. An error in the config file stops the
-service (see `journalctl -u riingd`); a crash or a sensor that is not
-there yet restarts it.
+Options: `--config PATH` (default `/etc/riing/riingd.toml`), `--socket
+PATH` (default `/run/riing/riingd.sock`), `--check` (parse the config,
+read the sensors, print what riingd would do, exit; does not touch the
+hubs).
 
-If riingd stops (or one of its threads crashes) it sets its fans to
-`exit_speed` (default 100 %). Design: [docs/design/0005](docs/design/0005-riingd.md).
+riingd runs as the `riing` user, not root. After editing the config, run
+`riingd --check`, then `sudo systemctl restart riingd`. An error in the
+config file stops the service (see `journalctl -u riingd`). A sensor that
+is not found (for example a typo in its name) exits differently: systemd
+retries every 5 s, because at boot the sensor driver may simply not be
+loaded yet. A crash is restarted the same way.
+
+On SIGTERM/SIGINT (`systemctl stop`, shutdown, Ctrl-C), and when it
+notices that the control loop or a hub worker thread crashed, riingd sets
+its fans to `exit_speed` (default 100 %) before it exits. This only
+reaches hubs whose worker is still running. SIGKILL or the OOM killer
+skip it: the fans keep their last speed until systemd restarts riingd
+5 s later and the curve takes over again.
+Design: [docs/design/0005](docs/design/0005-riingd.md).
 
 ## Protocol notes
 

@@ -15,8 +15,10 @@ a hub).
 
 ## Config
 
-`/etc/riing/riingd.toml` (override with `--config`). `riingd --check`
-parses it, prints what it understood and exits.
+`/etc/riing/riingd.toml` (override with `--config PATH`; the socket path
+with `--socket PATH`). `riingd --check` parses it, resolves the sensors,
+prints what it understood and the speed each curve would set now, and
+exits without touching the hubs.
 
 ```toml
 interval = "2s"            # control loop tick (default 2 s)
@@ -45,7 +47,9 @@ hysteresis = 3             # °C; default 3
 fail_speed = 100           # % while no sensor can be read; default 100
 ```
 
-Rules checked at load time (error with file:line from the toml crate):
+Rules checked at load time. TOML syntax and type errors carry the line
+number (from the toml crate); the checks below give a message that names
+the hub, port or curve, without a line number:
 ports 1–5 and not listed twice per hub, model names known, curve names
 exist, points sorted by temperature with speeds 0–100, `light` only
 allowed when `lighting = "riingd"`, effect valid for the model (color
@@ -60,7 +64,10 @@ blink | pulse | wave, `color` / `colors`, `speed`. Same vocabulary as
 `chip` or `chip:label`, matched against `/sys/class/hwmon/*/name` and
 `temp*_label` (hwmon numbers change between boots, names do not). All
 matches count and the **hottest** wins, so two `nvme` chips are both
-watched. No match at startup → config error. If *any* sensor of a curve
+watched. No match at startup → riingd exits 1, not 2, so systemd tries
+again every 5 s (at boot the driver may not be loaded yet; design 0006).
+A typo in a sensor name looks the same, so run `riingd --check` after
+editing. If *any* sensor of a curve
 fails to read later → `fail_speed` for that curve and a warning (once,
 not every tick). Following only the sensors that still work could mean
 following a cool disk while the CPU sensor is gone.
@@ -98,11 +105,14 @@ socket thread ──── requests ─┤
 - **Control thread**: wakes every `interval`, reads sensors, computes
   curves, sends `SetFan` to hub threads.
 - **Socket thread**: `/run/riing/riingd.sock`, one request per line,
-  JSON (see below). Handles one client at a time (requests are tiny).
-- **Main thread**: signals. SIGTERM/SIGINT → stop control loop, set
-  riingd-owned fans to `exit_speed`, exit. Default 100 %: if riingd stops,
-  nobody watches temperatures anymore, so the safe state is full speed.
-  `exit_speed = "keep"` leaves them as they are.
+  JSON (see below). Each client gets its own short-lived thread, at most
+  8 at once; more are told "riingd is busy".
+- **Main thread**: waits for a signal or a crashed thread. SIGTERM/SIGINT
+  → stop control loop, set riingd-owned fans to `exit_speed`, exit.
+  Default 100 %: if riingd stops, nobody watches temperatures anymore, so
+  the safe state is full speed. `exit_speed = "keep"` leaves them as they
+  are. SIGKILL (or the OOM killer) cannot be caught: the fans keep their
+  last speed until systemd restarts riingd 5 s later.
 
 ### Missing / unplugged hub
 
@@ -117,8 +127,9 @@ socket thread ──── requests ─┤
 ### Staying safe (from the step 6 review)
 
 - **A crashed thread stops riingd.** If the control loop or a hub worker
-  panics, the main thread notices, applies `exit_speed` on the remaining
-  hubs and exits non-zero, so systemd restarts it. Running on with frozen
+  panics, the main thread notices, applies `exit_speed` on the hubs whose
+  worker is still running (a crashed worker's hub keeps its last speed)
+  and exits non-zero, so systemd restarts it. Running on with frozen
   fans is the worst outcome.
 - **A wedged hub is reopened**: 3 failed operations in a row (timeouts,
   rejects) drop the device like a disconnect and open it again.
@@ -152,21 +163,22 @@ Responses: `{"ok":true,"hubs":[...]}` / `{"ok":true,"ports":[{"port":1,"error":n
 / `{"ok":false,"error":"hub 1 not connected"}`.
 
 - `fan` with a number overrides the curve for those ports until `auto`
-  or a daemon restart. `riingctl fan 1 auto` is new.
+  or a daemon restart. `riingctl fan 1 auto` sends `"auto"`.
 - `fan` on a hub with `fans = "none"` is refused (design 0001: someone
   else owns fans).
 - `light` is always accepted (explicit user action, like riingctl
   direct). If `lighting = "riingd"` it becomes the new wanted state until
   restart.
-- Socket file mode 0660; group is set by systemd / the udev group in
-  step 7.
+- Socket file mode 0660. Owner and group are `riing:riing`, because the
+  systemd unit runs riingd as `User=riing`, `Group=riing` (design 0006).
 
 ### riingctl with riingd
 
-`open()` connects to the socket first (design 0004). Connected → a
+riingctl connects to the socket first (design 0004). Connected → the
 `Socket` backend sends `--hub` to riingd, no sysfs scan. Socket missing
-or refused → direct access as today; then `Busy` means "riingd is
-running but not responding" only if the socket file exists.
+or connection refused → direct access; then `Busy` is reported as
+"riingd does not answer" only if the socket file exists. Permission
+denied on the socket is an error with a hint, not a fallback.
 New error case `Error::Daemon(String)` carries riingd's message.
 
 ## Dependencies added

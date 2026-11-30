@@ -11,7 +11,8 @@ Status: **implemented** (step 7). Installed and tested on hardware 2026-11-30.
   riingd is not running),
 - `riingd` runs as a systemd service, not as root, restarts after a
   crash, and does not restart forever on a broken config,
-- the stale root-owned socket from step 6 testing cannot happen anymore.
+- a socket left behind by an earlier riingd run as root (this happened
+  while testing step 6 by hand) can no longer block the service.
 
 Fixes upstream #44 (udev rule / permissions) and #52 (service file).
 Upstream's unit used `DeviceAllow=char-usb_device` (pyusb), ran as root,
@@ -91,8 +92,9 @@ WantedBy=multi-user.target
   unit with the message in the journal. A sensor that is not found exits
   1 and is retried every 5 s: at boot its driver (k10temp, nct6775,
   nvme, amdgpu) may not be loaded yet, and giving up would leave the fans
-  without a curve. Crashes (exit 1, after `exit_speed`) are restarted
-  too.
+  without a curve. The downside: a typo in a sensor name is retried
+  forever too, so run `riingd --check` after editing. Crashes (exit 1,
+  after `exit_speed`) are restarted too.
 - **Sandboxing**: `DevicePolicy=closed` + `DeviceAllow=char-hidraw rw`
   (also hidraw devices plugged in later), `ProtectSystem=strict`,
   `ProtectHome`, `PrivateTmp`, `PrivateNetwork` (a socket file in /run
