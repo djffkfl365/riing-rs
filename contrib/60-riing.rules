@@ -1,0 +1,6 @@
+# Thermaltake TT RGB Plus G3 hubs (264a:1fa5 - 264a:1fb5, DIP switch units 1-17).
+# Members of the "riing" group (riingd, and users added with
+# `usermod -aG riing <user>`) and the user at the seat may use them.
+# Who talks to a hub at a time is decided by flock; see
+# docs/design/0001-concurrent-access.md.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="264a", ATTRS{idProduct}=="1fa[5-9a-f]|1fb[0-5]", GROUP="riing", MODE="0660", TAG+="uaccess"

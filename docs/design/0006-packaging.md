@@ -1,0 +1,126 @@
+# 0006: Packaging (step 7)
+
+Status: **implemented** (step 7).
+
+## Goal
+
+`make install` puts everything in place so that:
+
+- `riingctl` works without sudo for users in the `riing` group (and for
+  the user sitting at the machine),
+- `riingd` runs as a systemd service, not as root, restarts after a
+  crash, and does not restart forever on a broken config,
+- the stale root-owned socket from step 6 testing cannot happen anymore.
+
+Fixes upstream #44 (udev rule / permissions) and #52 (service file).
+Upstream's unit used `DeviceAllow=char-usb_device` (pyusb), ran as root,
+had `Restart=always` with no way out on a bad config, and was installed
+under `/usr/share` where systemd never looks.
+
+## Files
+
+| Source | Installed to | What |
+|---|---|---|
+| `target/release/riingctl`, `riingd` | `$(BINDIR)` | binaries |
+| `contrib/60-riing.rules` | `$(UDEVDIR)/rules.d/` | hidraw access |
+| `contrib/riing.sysusers` | `$(SYSUSERSDIR)/riing.conf` | `riing` user + group |
+| `contrib/riingd.service.in` | `$(UNITDIR)/riingd.service` | service (`@BINDIR@` filled in) |
+| `docs/riingd.example.toml` | `$(DOCDIR)/` | config example |
+
+`PREFIX` defaults to `/usr/local`. udev, systemd and sysusers all read
+`/usr/local/lib/...` as well as `/usr/lib/...`, so the default works
+without touching `/etc`. Packagers use `PREFIX=/usr DESTDIR=...`.
+
+`make install` only copies files. It never runs `systemd-sysusers`,
+`udevadm` or `systemctl`, so it is safe inside a package build. It prints
+the commands for a by-hand install instead.
+
+`/etc/riing/riingd.toml` is never installed or overwritten: the config is
+the admin's. Without it the service is skipped
+(`ConditionPathExists`), not failed.
+
+## udev rule
+
+```
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="264a", ATTRS{idProduct}=="1fa[5-9a-f]|1fb[0-5]", GROUP="riing", MODE="0660", TAG+="uaccess"
+```
+
+- Same PID range as `discovery.rs` (units 1–17), nothing else from
+  Thermaltake.
+- `GROUP="riing"`: riingd's user, and people who want `riingctl` on a
+  headless machine (`usermod -aG riing <user>`).
+- `TAG+="uaccess"`: the logged-in desktop user also gets access (ACL),
+  like OpenRGB's rules do. Access is still coordinated by `flock`
+  (design 0001), so this does not let two programs collide.
+
+## systemd unit
+
+```ini
+[Unit]
+Description=Fan curves and lighting for Thermaltake TT RGB Plus hubs
+ConditionPathExists=/etc/riing/riingd.toml
+
+[Service]
+ExecStart=@BINDIR@/riingd
+User=riing
+Group=riing
+RuntimeDirectory=riing        # /run/riing, owned by riing, removed on stop
+RuntimeDirectoryMode=0750     # group riing may reach the socket
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2    # bad config: stop, don't loop
+# + sandboxing, see the file
+[Install]
+WantedBy=multi-user.target
+```
+
+- **Not root.** The `riing` user gets the hub through the udev group and
+  reads hwmon (world readable). Nothing else is needed.
+- **Socket**: `RuntimeDirectory` makes `/run/riing` owned by `riing` and
+  removes it when the service stops, so a stale socket from an earlier
+  root run can't block anyone. The socket is mode 0660, group `riing`.
+- **Exit code 2** = config error (unreadable, invalid, unknown sensor).
+  riingd now uses it for errors found before it touches a hub.
+  `RestartPreventExitStatus=2` turns those into a plain failed unit with
+  the message in the journal. Crashes (exit 1, after `exit_speed`) are
+  restarted.
+- **Sandboxing**: `DevicePolicy=closed` + `DeviceAllow=char-hidraw rw`
+  (also hidraw devices plugged in later), `ProtectSystem=strict`,
+  `ProtectHome`, `PrivateTmp`, `PrivateNetwork` (a socket file in /run
+  still works), `RestrictAddressFamilies=AF_UNIX`, empty
+  `CapabilityBoundingSet`, `NoNewPrivileges`, `SystemCallFilter=@system-service`,
+  `MemoryDenyWriteExecute`, the usual `Protect*` set.
+  `systemd-analyze security riingd` should rate it "OK" or better.
+- No `ExecReload`: there is no reload yet; `systemctl restart riingd`.
+  Restarting is safe: stop sets `exit_speed`, start sets the curves
+  again within one tick.
+- Shutdown: systemd sends SIGTERM, riingd sets `exit_speed` (default
+  100 %). Fans run at full speed until power goes off, which is the
+  safe state.
+
+## By-hand install
+
+```sh
+make
+sudo make install
+sudo systemd-sysusers
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
+sudo install -Dm644 /usr/local/share/doc/riing/riingd.example.toml /etc/riing/riingd.toml
+sudoedit /etc/riing/riingd.toml && riingd --check
+sudo systemctl daemon-reload && sudo systemctl enable --now riingd
+```
+
+`make uninstall` removes the installed files (not the config, not the
+user).
+
+## CI
+
+GitHub Actions: `cargo fmt --check`, `cargo clippy -D warnings`,
+`cargo test` on stable, and `cargo check` on the MSRV from `Cargo.toml`.
+All tests run without hardware (FakeHub, temp-dir sysfs). Tests through
+the kernel with `uhid` need root in CI; they are left for later.
+
+## Not in this step
+
+Distribution packages (deb, AUR), `riingd reload`, suspend/resume
+handling, uhid tests.
