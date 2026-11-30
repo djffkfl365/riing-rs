@@ -107,6 +107,11 @@ impl Speed {
 pub enum Effect {
     Flow(Speed),
     Spectrum(Speed),
+    /// Ripple, Blink, Pulse and Wave take a color per LED, like PerLed
+    /// (OpenRGB treats them the same way). A shorter list is repeated
+    /// over all [`MAX_LEDS`]: one color lights the whole ring, two
+    /// alternate. Sending only what was given left every other LED dark
+    /// (hardware test, 2026-11-30).
     Ripple(Speed, Vec<Rgb>),
     Blink(Speed, Vec<Rgb>),
     Pulse(Speed, Vec<Rgb>),
@@ -143,6 +148,10 @@ impl Effect {
         }
         if colors.len() > MAX_LEDS {
             return Err(Error::InvalidArgument("more than 20 LEDs in one effect"));
+        }
+        if animated_with_colors {
+            let filled: Vec<Rgb> = colors.iter().copied().cycle().take(MAX_LEDS).collect();
+            return Ok((mode, grb(&filled)));
         }
         Ok((mode, grb(colors)))
     }
@@ -212,6 +221,26 @@ mod tests {
     fn animated_color_effects_need_a_color() {
         assert!(Effect::Pulse(Speed::Normal, vec![]).encode().is_err());
         assert!(Effect::PerLed(vec![]).encode().is_ok());
+    }
+
+    #[test]
+    fn animated_colors_repeat_over_every_led() {
+        let (_, bytes) = Effect::Pulse(Speed::Normal, vec![RED]).encode().unwrap();
+        assert_eq!(bytes.len(), MAX_LEDS * 3);
+        assert!(bytes.chunks(3).all(|c| c == [0x00, 0xff, 0x00]));
+
+        let (_, bytes) = Effect::Wave(Speed::Normal, vec![RED, GREEN])
+            .encode()
+            .unwrap();
+        assert_eq!(
+            &bytes[..9],
+            &[0x00, 0xff, 0x00, 0xff, 0x00, 0x00, 0x00, 0xff, 0x00]
+        );
+        assert_eq!(bytes.len(), MAX_LEDS * 3);
+
+        // PerLed stays exactly as given.
+        let (_, bytes) = Effect::PerLed(vec![RED]).encode().unwrap();
+        assert_eq!(bytes.len(), 3);
     }
 
     #[test]

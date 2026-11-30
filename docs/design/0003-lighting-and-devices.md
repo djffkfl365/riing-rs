@@ -69,6 +69,11 @@ unknown). Not checked: color count vs. the device's LED count; that is
 the caller's job (`Model::led_count()`), the daemon will build effects
 per model.
 
+Ripple / Blink / Pulse / Wave colors are per LED, like PerLed. A shorter
+list is repeated over all 20 LEDs before sending, so `pulse normal
+ff0000` lights the whole ring (hardware test 2026-11-30: sending only
+one color lit only LED 0).
+
 Animation frames (step 6) should use a `Hub` with fewer retries
 (`with_retries(0)`): a lost frame is replaced by the next one anyway.
 
