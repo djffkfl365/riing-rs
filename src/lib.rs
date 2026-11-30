@@ -8,7 +8,10 @@
 
 //! Protocol and device drivers for Thermaltake TT RGB Plus hubs.
 //!
-//! Modules are added one at a time; see README for the roadmap.
+//! Layers, bottom up: [`hidraw`] and [`discovery`] (the kernel),
+//! [`transport`] (reports), [`protocol`] and [`lighting`] (the hub's
+//! commands), [`control`] and [`ipc`] (what riingctl uses), [`daemon`]
+//! (riingd). Design notes: `docs/design/`.
 
 pub mod control;
 pub mod daemon;

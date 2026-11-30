@@ -138,7 +138,7 @@ struct RawCurve {
     fail_speed: Option<u8>,
 }
 
-/// A lighting effect as written in the config (and, later, sent over the
+/// A lighting effect as written in the config (and sent over the
 /// socket): `{ effect = "full", color = "39c5bb" }`. Same words as
 /// `riingctl light`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

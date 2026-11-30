@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a front end (riingctl, later riingd's socket) can ask of one hub,
+//! What a front end (riingctl, directly or through riingd) can ask of one hub,
 //! independent of how it gets there (docs/design/0004, "Access").
 
 use std::path::PathBuf;
@@ -26,7 +26,7 @@ pub struct HubStatus {
 /// tried, so one failing port does not leave the others unchanged.
 pub type PortResults = Vec<(Port, Result<()>)>;
 
-/// One hub, reached directly or (step 6) through riingd.
+/// One hub, reached directly or through riingd.
 ///
 /// Commands take a list of ports so that the socket backend can send one
 /// request for all of them and report per port.

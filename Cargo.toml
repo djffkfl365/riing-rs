@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 description = "Linux driver, daemon and CLI for Thermaltake TT RGB Plus (Riing / Pure Plus) fan hubs"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/djffkfl365/riing-rs"
 readme = "README.md"
 keywords = ["thermaltake", "rgb", "fan", "linux", "hidraw"]
 categories = ["hardware-support", "command-line-utilities"]
@@ -24,11 +25,11 @@ name = "riingd"
 path = "src/bin/riingd.rs"
 
 [dependencies]
-# Command line parsing for riingctl (and riingd later).
+# Command line parsing for riingctl and riingd.
 clap = { version = "4.6.10", features = ["derive"] }
 # Safe syscall wrappers (poll, flock) for the hidraw backend; pure Rust, no libc C code.
 rustix = { version = "1", features = ["event", "fs"] }
-# riingd config (TOML) and, later, the socket format.
+# riingd config (TOML) and the socket format (JSON).
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # SIGTERM/SIGINT handling in riingd without unsafe code of our own.

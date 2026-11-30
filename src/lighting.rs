@@ -47,7 +47,7 @@ impl FromStr for Rgb {
     }
 }
 
-// Mode bytes, from upstream's protocol notes (credited there to
+// Mode bytes, from linux_thermaltake_riing's protocol notes (credited there to
 // devcompl/riingplusapi); OpenRGB and TTController use the same values.
 const FLOW: u8 = 0x00;
 const SPECTRUM: u8 = 0x04;
